@@ -150,6 +150,111 @@ export function NewsSentimentPanel({ ticker, market }) {
   );
 }
 
+const severityBadge = { high: "negative", medium: "neutral", low: "" };
+const levelBadge = { high: "negative", medium: "neutral", low: "positive" };
+
+function RiskItemList({ title, items, empty }) {
+  return (
+    <section className="result-card risk-list" aria-label={title}>
+      <h3>{title} <span className="muted">({items.length})</span></h3>
+      {items.length === 0 ? <p className="muted">{empty}</p> : (
+        <ul>
+          {items.map((item, index) => (
+            <li key={`${item.description}-${index}`}>
+              <div className="risk-item-heading">
+                <span className={`sentiment-badge ${severityBadge[item.severity]}`}>{item.severity}</span>
+                <strong>{item.description}</strong>
+                <span className="event-type-badge">{item.source}</span>
+              </div>
+              <p>{item.evidence}</p>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+export function RiskPanel({ ticker, market }) {
+  const [analysis, setAnalysis] = useState(null);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError("");
+    setAnalysis(null);
+    request("/api/research/risk", {
+      method: "POST",
+      body: JSON.stringify({ ticker, market, period: "1y" }),
+    })
+      .then((result) => { if (active) setAnalysis(result); })
+      .catch((requestError) => { if (active) setError(requestError.message); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [ticker, market, refreshKey]);
+
+  const vol = analysis?.volatility;
+  const dd = analysis?.max_drawdown;
+  const day = (value) => (value ? new Date(value).toLocaleDateString() : "—");
+
+  return (
+    <section id="research-panel-risk" role="tabpanel" aria-labelledby="research-tab-risk" className="news-dashboard">
+      <div className="result-card news-summary">
+        <div>
+          <p className="eyebrow">RISK ANALYSIS</p>
+          <h3>{ticker} risk assessment</h3>
+          <p className="muted">Volatility and drawdown are calculated in code; risks and conflicts come from fixed rules over the other agents' results.</p>
+        </div>
+        <button className="ghost-button" type="button" disabled={loading} onClick={() => setRefreshKey((key) => key + 1)}>
+          {loading ? "Loading..." : "Refresh risk"}
+        </button>
+        {analysis && (
+          <div className="news-sentiment-overview" aria-live="polite">
+            <span className={`sentiment-badge ${levelBadge[analysis.risk_level]}`}>{analysis.risk_level} risk</span>
+            <span>Volatility (1y) <strong>{vol ? `${vol.annualized_percent.toFixed(1)}%` : "—"}</strong></span>
+            <span>Max drawdown <strong>{dd ? `${dd.percent.toFixed(1)}%` : "—"}</strong></span>
+            {dd?.peak_date && <span>{day(dd.peak_date)} → {day(dd.trough_date)}</span>}
+            {analysis.status !== "complete" && <span className="sentiment-badge neutral">{analysis.status}</span>}
+          </div>
+        )}
+      </div>
+
+      {loading && <p className="muted" role="status">Running fundamental, technical and news agents, then the risk agent...</p>}
+      {error && <p className="error" role="alert">Risk analysis could not be loaded: {error}</p>}
+      {analysis && (
+        <>
+          <RiskItemList title="Conflicting findings" items={analysis.conflicts} empty="The agents' findings do not contradict each other." />
+          <RiskItemList title="Financial risks" items={analysis.financial_risks} empty="No financial risk rule was triggered." />
+          <RiskItemList title="Sector risks" items={analysis.sector_risks} empty="No sector risk rule was triggered." />
+          <RiskItemList title="Missing or outdated information" items={analysis.missing_or_outdated} empty="All inputs were present and current." />
+          <section className="result-card risk-list" aria-label="Scenarios">
+            <h3>Scenarios</h3>
+            <ul>
+              {analysis.scenarios.map((scenario) => (
+                <li key={scenario.name}>
+                  <div className="risk-item-heading">
+                    <span className={`sentiment-badge ${{ bull: "positive", base: "", bear: "negative" }[scenario.name]}`}>{scenario.name}</span>
+                    <span className="event-type-badge">{scenario.basis === "llm" ? "AI-written" : "rule-based"}</span>
+                  </div>
+                  <p>{scenario.description}</p>
+                </li>
+              ))}
+            </ul>
+          </section>
+          <section className="result-card risk-list" aria-label="Limitations">
+            <h3>Uncertainty and limitations</h3>
+            <ul>{analysis.limitations.map((note) => <li key={note}><p>{note}</p></li>)}</ul>
+          </section>
+          <p className="source-note">Generated {new Date(analysis.generated_at).toLocaleString()}.</p>
+        </>
+      )}
+    </section>
+  );
+}
+
 const peerColumns = [
   { key: "market_cap", label: "Market cap", format: (value, analysis) => formatMoney(value, analysis.currency, analysis.market) },
   { key: "trailing_pe", label: "P/E", format: (value, analysis) => formatNumber(value, analysis.market) },

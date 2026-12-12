@@ -556,3 +556,14 @@ tbody tr:hover:not(.subject-company) { background: #ffffff06; }
   .technical-overview .muted { grid-column: auto; }
   .analysis-agent-select { justify-content: flex-start; }
 }
+.risk-list h3 { margin: 0 0 10px; }
+.risk-list ul { list-style: none; margin: 0; padding: 0; }
+.risk-list li { padding: 10px 0; border-top: 1px solid #ffffff13; }
+.risk-list li:first-child { border-top: 0; padding-top: 0; }
+.risk-list li p { margin: 6px 0 0; }
+.risk-item-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+.dashboard-content .risk-list li { border-top-color: #eaecf0; }
+.risk-list strong { color: #f5f7fb; }
+.risk-list li p { color: #b7c3d6; }
+.dashboard-content .risk-list strong { color: #101828; }
+.dashboard-content .risk-list li p { color: #475467; }
