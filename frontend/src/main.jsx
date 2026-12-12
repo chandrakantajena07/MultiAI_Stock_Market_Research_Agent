@@ -12,6 +12,7 @@ import {
   NewsSentimentPanel,
   PeerComparisonTable,
   ResearchOverview,
+  RiskPanel,
   StockHeader,
   TechnicalDashboard,
   researchTabs,
@@ -1006,10 +1007,13 @@ function Workspace({ user, onLogout }) {
           {researchTab === "news" && (
             <NewsSentimentPanel ticker={analysis.ticker} market={analysis.market} />
           )}
-          {["risk", "report"].includes(researchTab) && (
+          {researchTab === "risk" && (
+            <RiskPanel ticker={analysis.ticker} market={analysis.market} />
+          )}
+          {researchTab === "report" && (
             <section id={`research-panel-${researchTab}`} role="tabpanel" aria-labelledby={`research-tab-${researchTab}`} className="result-card placeholder-panel">
               <h3>{researchTabs.find((tab) => tab.id === researchTab)?.label}</h3>
-              <p>Available once the Risk and Supervisor agents are enabled.</p>
+              <p>Available once the Supervisor agent is enabled.</p>
             </section>
           )}
           {researchTab === "sources" && (

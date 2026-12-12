@@ -1,4 +1,5 @@
 import secrets
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
@@ -10,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from .agents.risk import RiskOutput, risk_node
 from .config import settings
 from .db import Base, engine, get_db
 from .fundamental_analysis import run_fundamental_analysis
@@ -211,6 +213,48 @@ def news_sentiment_analysis(
         raise HTTPException(status_code=422, detail=str(error)) from error
     except YFinanceError as error:
         raise HTTPException(status_code=502, detail=str(error)) from error
+
+
+@app.post("/api/research/risk", response_model=RiskOutput)
+def risk_analysis(
+    payload: FundamentalAnalysisRequest,
+    _user: User = Depends(current_user),
+) -> RiskOutput:
+    """Run the fundamental, technical and news agents in parallel, then the risk agent over their results."""
+    try:
+        ticker = normalize_ticker(payload.ticker, payload.market)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+    def attempt(fn):
+        try:
+            return fn()
+        except (ValueError, YFinanceError):
+            return None  # the risk agent reports the missing input instead of failing
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        fundamental_job = pool.submit(attempt, lambda: run_fundamental_analysis(ticker, payload.period, payload.market))
+        technical_job = pool.submit(attempt, lambda: run_technical_analysis(
+            TechnicalAnalysisRequest(ticker=payload.ticker, market=payload.market, period=payload.period)
+        ))
+        news_job = pool.submit(attempt, lambda: run_news_sentiment_analysis(payload.ticker, payload.market, 10))
+    fundamental, technical, news = fundamental_job.result(), technical_job.result(), news_job.result()
+
+    prices = fundamental.market_data.prices if fundamental else None
+    if not prices:
+        market_data = attempt(lambda: fetch_market_data(ticker, payload.period, payload.market, "1d"))
+        prices = market_data.prices if market_data else None
+
+    update = risk_node({
+        "ticker": ticker,
+        "ohlcv": prices,
+        "fundamental": fundamental,
+        "technical": technical,
+        "news": news,
+    })
+    if update["risk"] is None:
+        raise HTTPException(status_code=500, detail=f"Risk analysis failed: {update.get('risk_error')}")
+    return update["risk"]
 
 
 @app.get("/api/research/history", response_model=list[ResearchHistoryItem])
