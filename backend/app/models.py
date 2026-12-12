@@ -52,3 +52,16 @@ class ResearchTask(Base):
     error_message: Mapped[str] = mapped_column(String(500), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
     completed_at: Mapped[datetime] = mapped_column(DateTime, nullable=True)
+
+
+class AgentResult(Base):
+    __tablename__ = "agent_results"
+
+    agent_result_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    task_id: Mapped[int] = mapped_column(ForeignKey("research_tasks.task_id", ondelete="CASCADE"), index=True, nullable=True)
+    agent_name: Mapped[str] = mapped_column(String(40), index=True, nullable=False)
+    ticker: Mapped[str] = mapped_column(String(30), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    output_json: Mapped[dict] = mapped_column(JSON, nullable=True)
+    error_message: Mapped[str] = mapped_column(String(500), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
