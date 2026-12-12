@@ -1,0 +1,4 @@
+# file: C:\InfosysSpringboard\backend\app\technical_analysis.py
+# hypothesis_version: 6.131.9
+
+[0.0, 1.0, 2.0, 50.0, 100.0, 100, 200, 252, 253, 390, '15m', '1d', '1h', '1m', '1mo', '1wk', '2m', '30m', '3mo', '5d', '5m', '60m', '90m', 'EMA 12 vs EMA 26', 'MACD / signal line', 'MACD vs signal line', 'Price vs SMA 50', 'RSI vs 50', 'SMA 20 / SMA 50', 'SMA 20 vs SMA 50', 'SMA 200', 'SMA 50', 'SMA 50 / SMA 200', 'bearish', 'bullish', 'downward', 'ema12_above_ema26', 'macd_above_signal', 'mixed', 'neutral', 'price_above_sma50', 'rsi_above_50', 'sma20_above_sma50', 'upward']

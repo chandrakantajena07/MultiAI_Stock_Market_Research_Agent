@@ -1,0 +1,4 @@
+# file: C:\InfosysSpringboard\backend\app\models.py
+# hypothesis_version: 6.131.9
+
+[120, 255, 320, 500, '1y', 'CASCADE', 'My Watchlist', 'US', 'research_tasks', 'running', 'saved_stocks', 'ticker', 'user_id', 'user_preferences', 'users', 'users.user_id', 'watchlist_name']

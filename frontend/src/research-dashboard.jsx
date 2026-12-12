@@ -12,6 +12,144 @@ export const researchTabs = [
   { id: "sources", label: "Sources" },
 ];
 
+export function NewsSentimentPanel({ ticker, market }) {
+  const [analysis, setAnalysis] = useState(null);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError("");
+    setAnalysis(null);
+    request("/api/research/news", {
+      method: "POST",
+      body: JSON.stringify({ ticker, market, limit: 10 }),
+    })
+      .then((result) => { if (active) setAnalysis(result); })
+      .catch((requestError) => { if (active) setError(requestError.message); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [ticker, market, refreshKey]);
+
+  const score = analysis?.sentiment_score;
+  const sentimentLabel = analysis?.sentiment === "insufficient_data"
+    ? "Insufficient data"
+    : analysis?.sentiment;
+
+  return (
+    <section id="research-panel-news" role="tabpanel" aria-labelledby="research-tab-news" className="news-dashboard">
+      <div className="result-card news-summary">
+        <div>
+          <p className="eyebrow">NEWS & SENTIMENT</p>
+          <h3>{ticker} recent headlines</h3>
+          <p className="muted">Headline and summary wording is scored with a small, explainable word list.</p>
+        </div>
+        <button
+          className="ghost-button"
+          type="button"
+          disabled={loading}
+          onClick={() => setRefreshKey((key) => key + 1)}
+        >
+          {loading ? "Loading..." : "Refresh news"}
+        </button>
+        {analysis && (
+          <div className="news-sentiment-overview" aria-live="polite">
+            <span className={`sentiment-badge ${analysis.sentiment}`}>
+              {sentimentLabel}
+            </span>
+            <strong>{score == null ? "—" : `${Math.round(score * 100)} / 100`}</strong>
+            <span>{analysis.article_count} article{analysis.article_count === 1 ? "" : "s"}</span>
+            <span>Positive {analysis.positive_count} · Neutral {analysis.neutral_count} · Negative {analysis.negative_count}</span>
+          </div>
+        )}
+      </div>
+
+      {loading && <p className="muted" role="status">Retrieving recent news...</p>}
+      {error && <p className="error" role="alert">News analysis could not be loaded: {error}</p>}
+      {analysis?.data_gaps.map((gap) => <p className="muted" key={gap}>{gap}</p>)}
+      {analysis?.conflicting_reports?.length > 0 && (
+        <section className="result-card news-conflicts" aria-label="Potentially conflicting news coverage">
+          <h3>Potentially conflicting coverage</h3>
+          <ul>
+            {analysis.conflicting_reports.map((conflict, index) => (
+              <li key={`${conflict.first_title}-${conflict.second_title}-${index}`}>
+                <div className="news-conflict-headlines">
+                  <span className="news-conflict-item">
+                    {conflict.first_url
+                      ? <a href={conflict.first_url} target="_blank" rel="noreferrer">{conflict.first_title}</a>
+                      : conflict.first_title}
+                    <time dateTime={conflict.first_published_at || undefined}>
+                      {conflict.first_published_at
+                        ? `Published ${new Date(conflict.first_published_at).toLocaleString()}`
+                        : "Publication date unavailable"}
+                    </time>
+                  </span>
+                  <span aria-hidden="true"> ↔ </span>
+                  <span className="news-conflict-item">
+                    {conflict.second_url
+                      ? <a href={conflict.second_url} target="_blank" rel="noreferrer">{conflict.second_title}</a>
+                      : conflict.second_title}
+                    <time dateTime={conflict.second_published_at || undefined}>
+                      {conflict.second_published_at
+                        ? `Published ${new Date(conflict.second_published_at).toLocaleString()}`
+                        : "Publication date unavailable"}
+                    </time>
+                  </span>
+                </div>
+                <small>Shared terms: {conflict.shared_terms.join(", ")}</small>
+                <p>{conflict.note}</p>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {analysis?.articles.length > 0 && (
+        <div className="news-article-list">
+          {analysis.articles.map((article, index) => (
+            <article className="result-card news-article" key={article.url || `${article.title}-${index}`}>
+              <div className="news-article-heading">
+                <span className={`sentiment-badge ${article.sentiment}`}>{article.sentiment}</span>
+                {(article.event_types || []).map((eventType) => (
+                  <span className="event-type-badge" key={eventType}>{eventType}</span>
+                ))}
+                <span>{article.publisher || "Publisher unavailable"}</span>
+                <time dateTime={article.published_at || undefined}>
+                  {article.published_at ? new Date(article.published_at).toLocaleString() : "Publication time unavailable"}
+                </time>
+              </div>
+              <h4>
+                {article.url
+                  ? <a href={article.url} target="_blank" rel="noreferrer">{article.title}</a>
+                  : article.title}
+              </h4>
+              <p>{article.summary || "The source did not provide a summary; open the linked article for details."}</p>
+              {article.investor_relevance && (
+                <p className="news-investor-relevance"><strong>Why it may matter:</strong> {article.investor_relevance}</p>
+              )}
+              {article.uncertainty_indicators?.length > 0 && (
+                <p className="news-uncertainty">
+                  <strong>Uncertainty language:</strong> {article.uncertainty_indicators.join(", ")}.
+                  {" "}These are wording cues, not confirmation that a claim is unverified.
+                </p>
+              )}
+              <small>Article tone score: {Math.round(article.sentiment_score * 100)} / 100</small>
+            </article>
+          ))}
+        </div>
+      )}
+      {analysis && (
+        <p className="source-note">
+          Source: <a href={analysis.source.url} target="_blank" rel="noreferrer">{analysis.source.provider}</a>.
+          Retrieved {new Date(analysis.source.retrieved_at).toLocaleString()}.
+          {" "}{analysis.methodology}
+        </p>
+      )}
+    </section>
+  );
+}
+
 const peerColumns = [
   { key: "market_cap", label: "Market cap", format: (value, analysis) => formatMoney(value, analysis.currency, analysis.market) },
   { key: "trailing_pe", label: "P/E", format: (value, analysis) => formatNumber(value, analysis.market) },

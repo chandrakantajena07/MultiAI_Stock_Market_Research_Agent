@@ -22,6 +22,7 @@ from .market_data import (
     search_stocks,
 )
 from .models import ResearchTask, SavedStock, User, UserPreference
+from .news_sentiment import run_news_sentiment_analysis
 from .technical_analysis import run_technical_analysis
 from .schemas import (
     BenchmarkComparisonResponse,
@@ -32,6 +33,8 @@ from .schemas import (
     MarketCode,
     MarketDataResponse,
     MarketInterval,
+    NewsSentimentRequest,
+    NewsSentimentResponse,
     QuoteResponse,
     RegistrationRequest,
     ResearchHistoryItem,
@@ -49,7 +52,7 @@ from .schemas import (
 )
 from .security import create_access_token, get_user_id, hash_password, verify_password
 
-app = FastAPI(title="Multi-Agent Stock Research Analyst - Fundamental Analysis")
+app = FastAPI(title="Multi-Agent Stock Research Analyst API")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[settings.frontend_origin],
@@ -191,6 +194,19 @@ def technical_analysis(
 ) -> TechnicalAnalysisResponse:
     try:
         return run_technical_analysis(payload)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except YFinanceError as error:
+        raise HTTPException(status_code=502, detail=str(error)) from error
+
+
+@app.post("/api/research/news", response_model=NewsSentimentResponse)
+def news_sentiment_analysis(
+    payload: NewsSentimentRequest,
+    _user: User = Depends(current_user),
+) -> NewsSentimentResponse:
+    try:
+        return run_news_sentiment_analysis(payload.ticker, payload.market, payload.limit)
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     except YFinanceError as error:

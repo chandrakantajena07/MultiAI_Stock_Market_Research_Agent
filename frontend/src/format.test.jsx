@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { request } from "./api.js";
 
 vi.mock("./api.js", () => ({
   request: vi.fn().mockResolvedValue({
@@ -23,6 +24,7 @@ vi.mock("plotly.js-dist-min", () => ({
 import { formatMoney, formatNumber, formatPercent, formatPrice } from "./format.js";
 import {
   DataQualityDrawer,
+  NewsSentimentPanel,
   PeerComparisonTable,
   StockHeader,
   TechnicalDashboard,
@@ -82,6 +84,70 @@ describe("stock research header and data quality", () => {
     expect(screen.getByText("Data quality: Unavailable")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
     expect(onRefresh).toHaveBeenCalledOnce();
+  });
+
+  describe("news sentiment panel", () => {
+    it("renders event labels, uncertainty, conflicting coverage, sentiment, and sources", async () => {
+      request.mockResolvedValueOnce({
+        ticker: "EXMP",
+        market: "US",
+        articles: [{
+          title: "Example beats earnings estimates with strong growth",
+          summary: "Revenue improved.",
+          url: "https://news.example.com/story",
+          publisher: "Example News",
+          published_at: "2026-12-01T10:00:00Z",
+          sentiment_score: 1,
+          sentiment: "positive",
+          event_types: ["earnings"],
+          investor_relevance: "Earnings can show changes in revenue and profitability.",
+          uncertainty_indicators: ["expected"],
+        }],
+        article_count: 1,
+        sentiment: "positive",
+        sentiment_score: 1,
+        positive_count: 1,
+        neutral_count: 0,
+        negative_count: 0,
+        methodology: "Rule-based word-list scoring.",
+        conflicting_reports: [{
+          first_title: "Example beats earnings estimates",
+          first_url: "https://news.example.com/positive",
+          first_published_at: "2026-12-01T10:00:00Z",
+          second_title: "Example misses earnings estimates",
+          second_url: "https://news.example.com/negative",
+          second_published_at: "2026-12-01T11:00:00Z",
+          event_types: ["earnings"],
+          shared_terms: ["earnings", "estimates"],
+          note: "Potential coverage conflict; verify original sources.",
+        }],
+        data_gaps: [],
+        source: {
+          provider: "Yahoo Finance via yfinance",
+          url: "https://finance.yahoo.com/quote/EXMP/news/",
+          retrieved_at: "2026-12-01T10:00:00Z",
+        },
+      });
+
+      const { container } = render(<NewsSentimentPanel ticker="EXMP" market="US" />);
+
+      expect(await screen.findByRole("link", { name: "Example beats earnings estimates with strong growth" })).toHaveAttribute(
+        "href",
+        "https://news.example.com/story",
+      );
+      expect(screen.getByText("100 / 100")).toBeInTheDocument();
+      expect(screen.getByText("Example News")).toBeInTheDocument();
+      expect(screen.getByText("earnings", { exact: true })).toBeInTheDocument();
+      expect(screen.getByText(/Why it may matter:/)).toBeInTheDocument();
+      expect(container.querySelector(".news-uncertainty")).toHaveTextContent(/Uncertainty language:\s*expected/);
+      expect(screen.getByRole("heading", { name: "Potentially conflicting coverage" })).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "Example misses earnings estimates" })).toHaveAttribute(
+        "href",
+        "https://news.example.com/negative",
+      );
+      expect(screen.getAllByText(/Published/)).toHaveLength(2);
+      await waitFor(() => expect(screen.queryByRole("status")).not.toBeInTheDocument());
+    });
   });
 
   describe("peer comparison table", () => {

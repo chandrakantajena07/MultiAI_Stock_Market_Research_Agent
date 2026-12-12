@@ -1,0 +1,4 @@
+# file: C:\InfosysSpringboard\backend\app\schemas.py
+# hypothesis_version: 6.131.9
+
+[120, 128, 8192, '10y', '15m', '1d', '1h', '1m', '1mo', '1wk', '1y', '2m', '2y', '30m', '3mo', '5d', '5m', '5y', '60m', '6mo', '90m', 'BSE', 'My Watchlist', 'NSE', 'NewsSentimentRequest', 'RegistrationRequest', 'SavedStockCreate', 'US', 'after', 'bearish', 'bullish', 'downward', 'insufficient_data', 'max', 'mixed', 'negative', 'neutral', 'ok', 'positive', 'upward', 'warnings', 'ytd']

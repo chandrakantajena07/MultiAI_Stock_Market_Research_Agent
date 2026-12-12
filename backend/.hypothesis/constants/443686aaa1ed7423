@@ -1,0 +1,4 @@
+# file: C:\InfosysSpringboard\backend\app\main.py
+# hypothesis_version: 6.131.9
+
+[100, 120, 401, 404, 409, 422, 502, 503, '*', '/api/auth/google', '/api/auth/login', '/api/auth/logout', '/api/auth/me', '/api/auth/register', '/api/health', '/api/preferences', '/api/research/news', '/api/stocks/saved', '/api/stocks/search', '1d', '1y', '@', 'Google User', 'US', 'access_token', 'bearer', 'client_id', 'completed', 'email', 'email_verified', 'enabled', 'failed', 'json', 'lax', 'name', 'ok', 'running', 'startup', 'status', 'sub']

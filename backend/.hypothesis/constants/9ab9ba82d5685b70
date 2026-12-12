@@ -1,0 +1,4 @@
+# file: C:\InfosysSpringboard\backend\app\fundamental_analysis.py
+# hypothesis_version: 6.131.9
+
+[100, '1y', 'BSE', 'Current price', 'Current ratio', 'Debt-to-equity', 'NSE', 'NSI', 'Net Income', 'Net debt', 'Net income growth', 'Operating Revenue', 'Operating margin', 'Price-to-book', 'Profit margin', 'Return on equity', 'Revenue growth', 'Stockholders Equity', 'Total Debt', 'Total Revenue', 'Trailing P/E', 'US', 'and', 'cash', 'currentPrice', 'currentRatio', 'date', 'debtToEquity', 'decreased', 'eq', 'exchange', 'in', 'increased', 'industry', 'industryKey', 'intradaymarketcap', 'longName', 'marketCap', 'net cash', 'net debt', 'net income', 'operatingMargins', 'priceToBook', 'price_to_book', 'profitMargins', 'quotes', 'region', 'regularMarketPrice', 'returnOnEquity', 'revenue', 'sector', "shareholders' equity", 'shortName', 'symbol', 'total debt', 'trailingEps', 'trailingPE', 'trailing_pe']

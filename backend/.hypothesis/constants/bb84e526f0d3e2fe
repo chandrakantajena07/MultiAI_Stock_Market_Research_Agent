@@ -1,0 +1,4 @@
+# file: C:\InfosysSpringboard\backend\app\news_sentiment.py
+# hypothesis_version: 6.131.9
+
+[-0.15, 0.0, 0.15, '+00:00', '<[^>]*>', 'US', 'Z', '[a-z]+', 'bankruptcy', 'bearish', 'beat', 'beating', 'beats', 'bullish', 'cannot', 'canonicalUrl', 'clickThroughUrl', 'content', 'cut', 'cuts', 'decline', 'declined', 'description', 'displayName', 'downgrade', 'downgraded', 'drop', 'dropped', 'fall', 'falling', 'falls', 'fraud', 'gain', 'gains', 'growth', 'hardly', 'headline', 'http', 'https', 'improve', 'improved', 'increase', 'increased', 'insufficient_data', 'lawsuit', 'link', 'loss', 'losses', 'miss', 'missed', 'misses', 'name', 'negative', 'neutral', 'never', 'no', 'not', 'outperform', 'positive', 'probe', 'profit', 'profitable', 'provider', 'providerPublishTime', 'pubDate', 'publishedAt', 'publisher', 'record', 'rise', 'rises', 'rising', 'slump', 'strong', 'summary', 'surge', 'surged', 'title', 'underperform', 'upgrade', 'upgraded', 'url', 'warning', 'weak', 'without']

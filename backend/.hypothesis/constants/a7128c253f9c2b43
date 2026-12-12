@@ -1,0 +1,4 @@
+# file: C:\InfosysSpringboard\backend\app\security.py
+# hypothesis_version: 6.131.9
+
+['Authorization', 'Bearer ', 'HS256', 'access_token', 'auto', 'bcrypt', 'bcrypt_sha256', 'exp', 'sub']

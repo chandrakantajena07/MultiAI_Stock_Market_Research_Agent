@@ -9,6 +9,7 @@ import {
 import { request } from "./api.js";
 import {
   DataQualityDrawer,
+  NewsSentimentPanel,
   PeerComparisonTable,
   ResearchOverview,
   StockHeader,
@@ -1002,10 +1003,13 @@ function Workspace({ user, onLogout }) {
               </button>
             </section>
           )}
-          {["news", "risk", "report"].includes(researchTab) && (
+          {researchTab === "news" && (
+            <NewsSentimentPanel ticker={analysis.ticker} market={analysis.market} />
+          )}
+          {["risk", "report"].includes(researchTab) && (
             <section id={`research-panel-${researchTab}`} role="tabpanel" aria-labelledby={`research-tab-${researchTab}`} className="result-card placeholder-panel">
               <h3>{researchTabs.find((tab) => tab.id === researchTab)?.label}</h3>
-              <p>Available once the Supervisor and News/Risk agents are enabled.</p>
+              <p>Available once the Risk and Supervisor agents are enabled.</p>
             </section>
           )}
           {researchTab === "sources" && (

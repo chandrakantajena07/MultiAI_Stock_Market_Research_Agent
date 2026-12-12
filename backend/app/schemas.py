@@ -291,6 +291,62 @@ class FundamentalAnalysisResponse(BaseModel):
     source: DataSourceInfo
 
 
+SentimentLabel = Literal["positive", "neutral", "negative", "insufficient_data"]
+NewsEventType = Literal["earnings", "acquisition", "regulatory", "other"]
+
+
+class NewsSentimentRequest(BaseModel):
+    ticker: str = Field(pattern=r"^[A-Za-z0-9.^=&_-]{1,30}$")
+    market: MarketCode = "US"
+    limit: int = Field(default=10, ge=1, le=30)
+
+    @model_validator(mode="after")
+    def normalize_ticker(self) -> "NewsSentimentRequest":
+        self.ticker = self.ticker.upper()
+        return self
+
+
+class NewsArticle(BaseModel):
+    title: str
+    summary: str | None = None
+    url: str | None = None
+    publisher: str | None = None
+    published_at: datetime | None = None
+    sentiment_score: float
+    sentiment: SentimentLabel
+    event_types: list[NewsEventType] = Field(default_factory=list)
+    investor_relevance: str | None = None
+    uncertainty_indicators: list[str] = Field(default_factory=list)
+
+
+class ConflictingReportCandidate(BaseModel):
+    first_title: str
+    first_url: str | None = None
+    first_published_at: datetime | None = None
+    second_title: str
+    second_url: str | None = None
+    second_published_at: datetime | None = None
+    event_types: list[NewsEventType]
+    shared_terms: list[str]
+    note: str
+
+
+class NewsSentimentResponse(BaseModel):
+    ticker: str
+    market: MarketCode
+    articles: list[NewsArticle]
+    article_count: int
+    sentiment: SentimentLabel
+    sentiment_score: float | None = None
+    positive_count: int
+    neutral_count: int
+    negative_count: int
+    methodology: str
+    conflicting_reports: list[ConflictingReportCandidate] = Field(default_factory=list)
+    data_gaps: list[str] = Field(default_factory=list)
+    source: DataSourceInfo
+
+
 class SavedStockCreate(BaseModel):
     ticker: str = Field(pattern=r"^[A-Za-z0-9.^=&_-]{1,30}$")
     market: MarketCode = "US"

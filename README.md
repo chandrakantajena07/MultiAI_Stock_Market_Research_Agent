@@ -1,6 +1,6 @@
 # Multi-Agent Stock Research Analyst
 
-The current implementation covers user authentication and preferences, PostgreSQL-backed watchlists and research history, Yahoo Finance stock search and historical market data, and a rule-based Fundamental Analysis Agent. All stock profiles, financial statements, peer information, and price records are retrieved with the Python `yfinance` module.
+The current implementation covers user authentication and preferences, PostgreSQL-backed watchlists and research history, Yahoo Finance stock search and historical market data, and rule-based Fundamental, Technical, and News & Sentiment agents. Yahoo Finance content is retrieved with the Python `yfinance` module.
 
 ## Run the application
 
@@ -52,6 +52,7 @@ The client ID is public and is used by both Google Identity Services in the brow
 - Historical OHLCV retrieval with duplicate-date, missing-value, and inconsistent-price validation.
 - Fundamental analysis of reported annual revenue, earnings, debt, cash, equity, valuation and profitability ratios, plus same-industry peer comparisons where data is available.
 - Technical analysis with 20/50/200-session SMA, 12/26-session EMA, Wilder RSI (14), MACD (12, 26, 9), annualized 20-session historical volatility, directional signal summaries, and price/indicator charts.
+- News analysis that tags earnings, acquisition, and regulatory items; shows publisher links and publication dates; flags uncertainty wording and potential opposing coverage; and explains possible investor relevance. Sentiment is labeled positive, negative, or neutral using a documented rule-based score.
 - Stock quote snapshots with exchange-local time, 52-week range, volume comparisons, and field-level data-quality reasons.
 - Interactive technical dashboard with selectable candle intervals, rule weights and score, Bollinger Bands, ATR, benchmark-relative returns, and URL-persisted research tabs.
 - Source links, retrieval timestamps, data gaps, and calculation limitations in analysis results.
@@ -73,10 +74,11 @@ The React dashboard layout is adapted from [TailAdmin's free React Tailwind dash
 - `GET /api/stocks/saved`, `POST /api/stocks/saved`, `DELETE /api/stocks/saved/{saved_stock_id}` - manage watchlist entries.
 - `POST /api/research/fundamental` - authenticated fundamental analysis; JSON body: `{"ticker":"AAPL","period":"1y","market":"US"}`.
 - `POST /api/research/technical` - authenticated technical analysis; JSON body: `{"ticker":"AAPL","period":"1y","market":"US","interval":"1d"}`. Returns backward-compatible indicator series plus aligned OHLCV/indicator chart data, Bollinger Bands, ATR, score breakdown, rule weights, confidence, methodology, gaps, and sources. Periods and intervals are validated against provider-supported values.
+- `POST /api/research/news` - authenticated news and sentiment analysis; JSON body: `{"ticker":"AAPL","market":"US","limit":10}`. Returns recent articles, event tags, rule-based sentiment, investor-relevance notes, uncertainty cues, potential conflicting-coverage candidates, publisher/time/source metadata, and methodology. The article limit is 1–30.
 - `GET /api/research/history`, `GET /api/research/history/{task_id}` - list/open the user's stored research reports.
 - `GET /docs` - interactive API documentation.
 
-Yahoo Finance data availability varies by ticker and market. Missing values are reported rather than inferred. OHLC and technical calculations use raw Yahoo Finance candles (`auto_adjust=False`); split/dividend adjustments are not applied, so corporate actions can affect historical indicators. Fundamental metrics describe reported historical/company data and are informational, not investment advice. Technical indicators describe historical market conditions, are informational only, and should not be treated as guaranteed predictions. News, risk assessment, supervisor orchestration, and consolidated reports are not implemented yet.
+Yahoo Finance data availability varies by ticker and market. Missing values are reported rather than inferred. News event types, uncertainty cues, and possible conflicts are identified with keyword and headline-overlap rules; they are not fact-checks or proof that a claim is unverified. News sentiment is a word-list heuristic and does not fully understand context, sarcasm, or financial meaning; it is not a forecast or investment recommendation. OHLC and technical calculations use raw Yahoo Finance candles (`auto_adjust=False`); split/dividend adjustments are not applied, so corporate actions can affect historical indicators. Fundamental metrics describe reported historical/company data and are informational, not investment advice. Technical indicators describe historical market conditions, are informational only, and should not be treated as guaranteed predictions. Risk assessment, supervisor orchestration, and consolidated reports are not implemented yet.
 
 ## Tests
 
