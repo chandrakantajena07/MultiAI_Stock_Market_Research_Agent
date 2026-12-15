@@ -539,16 +539,16 @@ def fetch_benchmark_comparison(
         raise ValueError(f"Period must be one of: {', '.join(sorted(ALLOWED_PERIODS))}")
     stock_data = fetch_market_data(normalized_ticker, period, market)
     benchmark_ticker = "^GSPC" if market == "US" else "^NSEI"
+    return build_benchmark_comparison(stock_data, fetch_benchmark_prices(benchmark_ticker, period, market))
+
+
+def fetch_benchmark_prices(benchmark_ticker: str, period: str = "1y", market: str = "US") -> MarketDataResponse:
+    """Daily history for an index such as ^GSPC or ^NSEI (no exchange suffix is added)."""
+    if period not in ALLOWED_PERIODS:
+        raise ValueError(f"Period must be one of: {', '.join(sorted(ALLOWED_PERIODS))}")
     benchmark = yf.Ticker(benchmark_ticker)
     benchmark_history = _call_provider(
         f"retrieve benchmark history for {benchmark_ticker}",
         lambda: benchmark.history(period=period, auto_adjust=False),
     )
-    benchmark_data = build_market_data(
-        benchmark_ticker,
-        {},
-        period,
-        benchmark_history,
-        market,
-    )
-    return build_benchmark_comparison(stock_data, benchmark_data)
+    return build_market_data(benchmark_ticker, {}, period, benchmark_history, market)

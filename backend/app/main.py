@@ -12,12 +12,14 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .agents.risk import RiskOutput, risk_node
+from .agents.risk.config import risk_settings
 from .config import settings
 from .db import Base, engine, get_db
 from .fundamental_analysis import run_fundamental_analysis
 from .market_data import (
     YFinanceError,
     fetch_benchmark_comparison,
+    fetch_benchmark_prices,
     fetch_market_data,
     fetch_stock_quote,
     normalize_ticker,
@@ -232,13 +234,16 @@ def risk_analysis(
         except (ValueError, YFinanceError):
             return None  # the risk agent reports the missing input instead of failing
 
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    benchmark_ticker = risk_settings.benchmark_ticker(payload.market)
+    with ThreadPoolExecutor(max_workers=4) as pool:
         fundamental_job = pool.submit(attempt, lambda: run_fundamental_analysis(ticker, payload.period, payload.market))
         technical_job = pool.submit(attempt, lambda: run_technical_analysis(
             TechnicalAnalysisRequest(ticker=payload.ticker, market=payload.market, period=payload.period)
         ))
         news_job = pool.submit(attempt, lambda: run_news_sentiment_analysis(payload.ticker, payload.market, 10))
+        benchmark_job = pool.submit(attempt, lambda: fetch_benchmark_prices(benchmark_ticker, payload.period, payload.market))
     fundamental, technical, news = fundamental_job.result(), technical_job.result(), news_job.result()
+    benchmark = benchmark_job.result()
 
     prices = fundamental.market_data.prices if fundamental else None
     if not prices:
@@ -247,10 +252,13 @@ def risk_analysis(
 
     update = risk_node({
         "ticker": ticker,
+        "market": payload.market,
         "ohlcv": prices,
         "fundamental": fundamental,
         "technical": technical,
         "news": news,
+        "benchmark_ticker": benchmark_ticker,
+        "benchmark_ohlcv": benchmark.prices if benchmark else None,
     })
     if update["risk"] is None:
         raise HTTPException(status_code=500, detail=f"Risk analysis failed: {update.get('risk_error')}")

@@ -12,11 +12,11 @@ import {
   NewsSentimentPanel,
   PeerComparisonTable,
   ResearchOverview,
-  RiskPanel,
   StockHeader,
   TechnicalDashboard,
   researchTabs,
 } from "./research-dashboard.jsx";
+import { RiskPanel, RiskPrintSummary, riskMarkdown } from "./risk-panel.jsx";
 import "./styles.css";
 
 let googleCredentialHandler = null;
@@ -241,6 +241,8 @@ function Workspace({ user, onLogout }) {
   const [savedStocks, setSavedStocks] = useState([]);
   const [researchHistory, setResearchHistory] = useState([]);
   const [analysis, setAnalysis] = useState(null);
+  const [riskReport, setRiskReport] = useState(null);
+  const currentRisk = riskReport && analysis && riskReport.ticker === analysis.ticker ? riskReport : null;
   const [analysisType, setAnalysisType] = useState("fundamental");
   const [quote, setQuote] = useState(null);
   const [quoteError, setQuoteError] = useState("");
@@ -451,6 +453,8 @@ function Workspace({ user, onLogout }) {
       "## Available analysis",
       `- ${analysisType === "technical" ? "Trend" : "Company"}: ${analysisType === "technical" ? analysis.trend : analysis.company_name}`,
       `- ${analysisType === "technical" ? analysis.summary : (analysis.findings || []).join("; ") || "No findings available."}`,
+      "",
+      ...riskMarkdown(currentRisk),
       "",
       "Technical indicators describe historical market conditions and are not guaranteed predictions. Not financial advice.",
     ];
@@ -850,6 +854,7 @@ function Workspace({ user, onLogout }) {
 
       {analysis && (
         <section className="analysis-results">
+          {researchTab !== "risk" && <RiskPrintSummary risk={currentRisk} />}
           <StockHeader
             analysis={analysis}
             quote={quote}
@@ -1008,7 +1013,7 @@ function Workspace({ user, onLogout }) {
             <NewsSentimentPanel ticker={analysis.ticker} market={analysis.market} />
           )}
           {researchTab === "risk" && (
-            <RiskPanel ticker={analysis.ticker} market={analysis.market} />
+            <RiskPanel ticker={analysis.ticker} market={analysis.market} onResult={setRiskReport} />
           )}
           {researchTab === "report" && (
             <section id={`research-panel-${researchTab}`} role="tabpanel" aria-labelledby={`research-tab-${researchTab}`} className="result-card placeholder-panel">
