@@ -21,13 +21,22 @@ logger = logging.getLogger(__name__)
 AGENT_NAME = "risk"
 
 
+def _prices(value: Any) -> Any:
+    if value is None:
+        return None
+    return value.get("prices") if isinstance(value, dict) else getattr(value, "prices", None)
+
+
 def _prices_from_state(state: MutableMapping[str, Any]) -> Any:
     if state.get("ohlcv") is not None:
         return state["ohlcv"]
-    market_data = state.get("market_data")
-    if market_data is None:
-        return None
-    return market_data.get("prices") if isinstance(market_data, dict) else getattr(market_data, "prices", None)
+    return _prices(state.get("market_data"))
+
+
+def _benchmark_from_state(state: MutableMapping[str, Any]) -> Any:
+    if state.get("benchmark_ohlcv") is not None:
+        return state["benchmark_ohlcv"]
+    return _prices(state.get("benchmark"))
 
 
 def _default_session() -> Session:
@@ -72,7 +81,10 @@ def risk_node(
     try:
         data = RiskInput(
             ticker=state["ticker"],
+            market=state.get("market"),
             ohlcv=_prices_from_state(state),
+            benchmark_ticker=state.get("benchmark_ticker"),
+            benchmark_ohlcv=_benchmark_from_state(state),
             fundamental=state.get("fundamental"),
             technical=state.get("technical"),
             news=state.get("news"),
