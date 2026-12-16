@@ -17,6 +17,7 @@ import {
   researchTabs,
 } from "./research-dashboard.jsx";
 import { RiskPanel, RiskPrintSummary, riskMarkdown } from "./risk-panel.jsx";
+import { AGENT_TABS, ResearchWorkflowPanel } from "./workflow-panel.jsx";
 import "./styles.css";
 
 let googleCredentialHandler = null;
@@ -423,6 +424,52 @@ function Workspace({ user, onLogout }) {
       await analyzeStock(ticker, market, "technical", period, "1d", false);
     } else if (tabId === "fundamentals" && analysisType !== "fundamental") {
       await analyzeStock(ticker, market, "fundamental", period, "1d", false);
+    }
+  }
+
+  // Load a supervisor run's stored results into the existing tabs (fundamental output is saved on the task).
+  async function loadWorkflowResult(task) {
+    const node = (name) => task.agents.find((item) => item.name === name)?.status;
+    const usable = (name) => ["success", "partial"].includes(node(name));
+    setTicker(task.ticker);
+    setMarket(task.market);
+    setPeriod(task.period);
+    setQuery(task.ticker);
+    if (usable("fundamental")) {
+      const report = await request(`/api/research/history/${task.task_id}`);
+      if (report.result) {
+        setAnalysis(report.result);
+        setAnalysisType("fundamental");
+        return true;
+      }
+    }
+    if (usable("technical")) {
+      await analyzeStock(task.ticker, task.market, "technical", task.period, "1d", false);
+      return true;
+    }
+    return false;
+  }
+
+  async function handleWorkflowFinished(task) {
+    try {
+      await loadWorkflowResult(task);
+      await refreshHistory();
+    } catch (loadError) {
+      setError(`Research finished, but its results could not be loaded: ${loadError.message}`);
+    }
+  }
+
+  async function viewWorkflowResult(agent, task) {
+    const tab = AGENT_TABS[agent];
+    if (analysis && analysis.ticker === task.ticker) {
+      await selectResearchTab(tab);
+      return;
+    }
+    try {
+      await loadWorkflowResult(task);
+      setResearchTabInUrl(tab);
+    } catch (loadError) {
+      setError(loadError.message);
     }
   }
 
@@ -851,6 +898,14 @@ function Workspace({ user, onLogout }) {
         )}
         {loadingWorkspace && <p className="muted">Loading your saved workspace...</p>}
       </section>
+
+      <ResearchWorkflowPanel
+        ticker={ticker}
+        market={market}
+        period={period}
+        onViewResult={viewWorkflowResult}
+        onFinished={handleWorkflowFinished}
+      />
 
       {analysis && (
         <section className="analysis-results">

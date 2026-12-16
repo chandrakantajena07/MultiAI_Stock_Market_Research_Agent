@@ -27,6 +27,7 @@ from .market_data import (
 )
 from .models import ResearchTask, SavedStock, User, UserPreference
 from .news_sentiment import run_news_sentiment_analysis
+from .research_workflow_api import router as research_workflow_router
 from .technical_analysis import run_technical_analysis
 from .schemas import (
     BenchmarkComparisonResponse,
@@ -64,6 +65,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.include_router(research_workflow_router)
 
 
 @app.on_event("startup")
