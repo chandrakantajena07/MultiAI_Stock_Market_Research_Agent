@@ -54,6 +54,20 @@ class ResearchTask(Base):
     completed_at: Mapped[datetime] = mapped_column(DateTime, nullable=True)
 
 
+class ResearchWorkflow(Base):
+    """Supervisor run state for a research task: plan, per-agent status, conflicts and the event log.
+
+    A separate table (not new research_tasks columns) so create_all adds it to existing databases without a migration.
+    """
+
+    __tablename__ = "research_workflows"
+
+    task_id: Mapped[int] = mapped_column(ForeignKey("research_tasks.task_id", ondelete="CASCADE"), primary_key=True)
+    snapshot_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    events_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+
 class AgentResult(Base):
     __tablename__ = "agent_results"
 
