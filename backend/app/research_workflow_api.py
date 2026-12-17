@@ -52,10 +52,12 @@ class ResearchRunRequest(BaseModel):
     market: MarketCode = "US"
     period: AnalysisPeriod = "1y"
     agents: list[AnalysisAgent] | None = None  # default: all analysis agents
+    question: str | None = Field(default=None, max_length=500)  # answered in the report overview
 
     @model_validator(mode="after")
     def upper_ticker(self) -> "ResearchRunRequest":
         self.ticker = self.ticker.upper()
+        self.question = (self.question or "").strip() or None
         return self
 
 
@@ -120,7 +122,10 @@ def _status_payload(task: ResearchTask, workflow: ResearchWorkflow) -> dict[str,
         "progress_percent": progress,
         "elapsed_seconds": _elapsed(snapshot),
         "plan": snapshot["plan"],
+        "plan_notes": snapshot["plan_notes"],
+        "question": snapshot["question"],
         "agents": nodes,
+        "cross_checks": snapshot["cross_checks"],
         "conflicts": snapshot["conflicts"],
         "missing_inputs": snapshot["missing_inputs"],
         "unavailable": snapshot.get("unavailable") or [],
@@ -150,10 +155,12 @@ def start_research(
     db.add(task)
     db.flush()
     settings = workflow_hooks["settings"] or supervisor_settings
-    db.add(ResearchWorkflow(task_id=task.task_id, snapshot_json=empty_snapshot(settings.max_attempts), events_json=[]))
+    snapshot = {**empty_snapshot(settings.max_attempts), "question": payload.question}
+    db.add(ResearchWorkflow(task_id=task.task_id, snapshot_json=snapshot, events_json=[]))
     db.commit()
     background.add_task(_run_in_background, task_id=task.task_id, user_id=user.user_id, ticker=ticker,
-                        market=payload.market, period=payload.period, agents=payload.agents)
+                        market=payload.market, period=payload.period, agents=payload.agents,
+                        question=payload.question)
     return ResearchRunResponse(task_id=task.task_id, status="queued")
 
 
@@ -266,5 +273,6 @@ def retry_agent(
     task.completed_at = None
     db.commit()
     background.add_task(_run_in_background, task_id=task.task_id, user_id=user.user_id, ticker=task.ticker,
-                        market=task.market, period=task.requested_period, rerun=[agent], previous_results=previous)
+                        market=task.market, period=task.requested_period, rerun=[agent], previous_results=previous,
+                        question=(workflow.snapshot_json or {}).get("question"))  # type: ignore[union-attr]
     return ResearchRunResponse(task_id=task.task_id, status="queued", agent=agent)

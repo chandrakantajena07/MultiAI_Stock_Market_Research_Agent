@@ -29,6 +29,9 @@ class ResearchState(TypedDict, total=False):
     market: str
     period: str
     requested_agents: list[str] | None  # None = run every analysis agent
+    question: str | None  # optional research question, answered in the report overview
+    plan_notes: list[str]  # decisions taken after collect, with the reason
+    cross_checks: list[dict[str, Any]]
     rerun: list[str] | None  # set by the retry endpoint: only these agents run again
     plan: list[str]
     to_run: list[str]  # analysis agents that run in this pass

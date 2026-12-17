@@ -17,6 +17,7 @@ from .schemas import (
     FinancialPeriod,
     FundamentalAnalysisResponse,
     FundamentalMetrics,
+    MarketDataResponse,
     PeerComparison,
 )
 from .market_data import ALLOWED_PERIODS
@@ -244,7 +245,10 @@ def run_fundamental_analysis(
     ticker: str,
     period: str = "1y",
     market: str = "US",
+    preloaded_market_data: MarketDataResponse | None = None,
 ) -> FundamentalAnalysisResponse:
+    """preloaded_market_data: daily prices already collected (e.g. by the supervisor) so history is not downloaded
+    twice. Without it, history is downloaded here as before."""
     if market not in ALLOWED_MARKETS:
         raise ValueError("Market must be US, NSE, or BSE")
     normalized_ticker = normalize_ticker(ticker, market)
@@ -273,11 +277,14 @@ def run_fundamental_analysis(
         f"retrieve the cash flow statement for {normalized_ticker}",
         lambda: stock.cashflow,
     )
-    history = _call_provider(
-        f"retrieve historical prices for {normalized_ticker}",
-        lambda: stock.history(period=period, auto_adjust=False),
-    )
-    market_data = build_market_data(normalized_ticker, info, period, history, market)
+    if preloaded_market_data is not None and preloaded_market_data.prices:
+        market_data = preloaded_market_data
+    else:
+        history = _call_provider(
+            f"retrieve historical prices for {normalized_ticker}",
+            lambda: stock.history(period=period, auto_adjust=False),
+        )
+        market_data = build_market_data(normalized_ticker, info, period, history, market)
     financials = _financial_periods(income_statement, balance_sheet, cash_flow)
     peer_comparisons, peer_gap = _peer_comparisons(normalized_ticker, market, info)
 
