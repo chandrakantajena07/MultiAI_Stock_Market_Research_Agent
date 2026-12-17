@@ -128,17 +128,107 @@ function ActivityLog({ events, live }) {
   );
 }
 
-function ConflictsPanel({ conflicts, finished }) {
+const CHECK_LABELS = { matched: "Matched", mismatch: "Mismatch", not_compared: "Not compared" };
+
+function ConflictsPanel({ conflicts, checks, finished }) {
   return (
     <section className="wf-conflicts">
       <h4>Cross-agent conflicts</h4>
       {conflicts.length ? conflicts.map((conflict, index) => (
         <div className={`conflict-callout ${conflict.severity}`} key={index}>
           <strong>{conflict.title}</strong>
-          <span className="wf-conflict-agents">{conflict.agents.join(" vs ")} · {conflict.severity}</span>
+          <span className="wf-conflict-agents">
+            {conflict.type === "mismatch" ? "figure mismatch" : "stance"} · {conflict.agents.join(" vs ")} · {conflict.severity}
+          </span>
           <p>{conflict.explanation}</p>
+          {conflict.resolution && (
+            <p className={`wf-resolution ${conflict.resolution.status}`}>
+              <span className="wf-badge">{conflict.resolution.status === "resolved" ? "Resolution" : "Unresolved"}</span>{" "}
+              {conflict.resolution.summary}
+            </p>
+          )}
         </div>
       )) : <p className="muted">{finished ? "No conflicts between agents." : "Checked after all agents finish."}</p>}
+      {checks?.length > 0 && (
+        <div className="wf-checks">
+          <h5>Cross-checks</h5>
+          <ul>
+            {checks.map((check, index) => (
+              <li key={index}>
+                <span className={`wf-check ${check.status}`}>{CHECK_LABELS[check.status] || check.status}</span>
+                <span><strong>{check.check.replace("_", " ")}</strong> ({check.agents.join(" vs ")}): {check.note}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function PlanNotes({ notes }) {
+  if (!notes?.length) return null;
+  return (
+    <div className="wf-plan-notes">
+      <strong>Plan notes</strong>
+      <ul>{notes.map((note) => <li key={note}>{note}</li>)}</ul>
+    </div>
+  );
+}
+
+function figureLabel(key) {
+  return key.replaceAll("_", " ").replace(/\bpercent\b/, "%").replace(/^./, (c) => c.toUpperCase());
+}
+
+function figureValue(value) {
+  if (typeof value === "number") return Number.isInteger(value) ? value.toLocaleString() : value.toLocaleString(undefined, { maximumFractionDigits: 2 });
+  return String(value);
+}
+
+const SECTION_TITLES = {
+  fundamental: "Fundamental", technical: "Technical", news: "News", risk: "Risk", market_data: "Collected market data",
+};
+
+function ReportView({ report }) {
+  if (!report?.generated) return null;
+  return (
+    <section className="wf-report" aria-labelledby="wf-report-title">
+      <div className="wf-report-head">
+        <h4 id="wf-report-title">Research report</h4>
+        <span className="basis-badge calculated">Calculated from agent outputs</span>
+      </div>
+      {report.question && <p className="wf-question">Question: “{report.question}”</p>}
+      <p className="wf-overview">{report.overview}</p>
+      <div className="wf-report-grid">
+        {Object.entries(report.sections).map(([name, section]) => (
+          <article key={name} className={`wf-report-section ${section.status}`}>
+            <header>
+              <strong>{SECTION_TITLES[name] || name}</strong>
+              <span className="muted">source: {section.source} · <StatusBadge status={section.status} /></span>
+            </header>
+            {Object.keys(section.figures).length ? (
+              <dl>
+                {Object.entries(section.figures).map(([key, value]) => (
+                  <div key={key}><dt>{figureLabel(key)}</dt><dd>{figureValue(value)}</dd></div>
+                ))}
+              </dl>
+            ) : <p className="muted">No figures: this analysis is unavailable.</p>}
+            {section.data_gaps.length > 0 && (
+              <details><summary>{section.data_gaps.length} data gap(s)</summary>
+                <ul>{section.data_gaps.map((gap) => <li key={gap}>{gap}</li>)}</ul>
+              </details>
+            )}
+          </article>
+        ))}
+      </div>
+      {report.agent_issues.length > 0 && (
+        <ul className="wf-issues">
+          {report.agent_issues.map((issue) => (
+            <li key={issue.agent}><StatusBadge status={issue.status} /> {issue.agent}{issue.error ? `: ${issue.error}` : ""}</li>
+          ))}
+        </ul>
+      )}
+      <p className="muted wf-disclaimer">{report.disclaimer}</p>
     </section>
   );
 }
@@ -199,6 +289,7 @@ export function ResearchWorkflowPanel({ ticker, market, period, onViewResult, on
   const [retrying, setRetrying] = useState(null);
   const [live, setLive] = useState("");
   const [tracking, setTracking] = useState(0); // bump to (re)start live tracking
+  const [question, setQuestion] = useState("");
   const [now, setNow] = useState(Date.now());
   const fetchedAt = useRef(Date.now());
   const lastIndex = useRef(-1);
@@ -327,7 +418,7 @@ export function ResearchWorkflowPanel({ ticker, market, period, onViewResult, on
     try {
       const started = await request("/api/research", {
         method: "POST",
-        body: JSON.stringify({ ticker, market, period }),
+        body: JSON.stringify({ ticker, market, period, ...(question.trim() ? { question: question.trim() } : {}) }),
       });
       setTask(null);
       setEvents([]);
@@ -386,6 +477,17 @@ export function ResearchWorkflowPanel({ ticker, market, period, onViewResult, on
         </div>
       </header>
 
+      <label className="wf-question-field">
+        <span>Research question <span className="muted">(optional)</span></span>
+        <input
+          value={question}
+          maxLength={500}
+          onChange={(event) => setQuestion(event.target.value)}
+          placeholder="e.g. How risky is this stock and what does the news say?"
+          disabled={running || starting}
+        />
+      </label>
+
       {task && (
         <div className="wf-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100}
           aria-valuenow={task.progress_percent} aria-label="Research progress">
@@ -405,13 +507,16 @@ export function ResearchWorkflowPanel({ ticker, market, period, onViewResult, on
       {task && (
         <>
           <GapBanner task={task} />
+          {task.question && <p className="wf-question">Question: “{task.question}”</p>}
+          <PlanNotes notes={task.plan_notes} />
           <WorkflowGraph nodes={task.agents} />
           <AgentCards nodes={task.agents} running={running} retrying={retrying} onRetry={retryAgent}
             onView={(agent) => onViewResult?.(agent, task)} />
           <div className="wf-two-col">
             <ActivityLog events={events} live={live} />
-            <ConflictsPanel conflicts={task.conflicts || []} finished={!running} />
+            <ConflictsPanel conflicts={task.conflicts || []} checks={task.cross_checks} finished={!running} />
           </div>
+          <ReportView report={task.report} />
         </>
       )}
 

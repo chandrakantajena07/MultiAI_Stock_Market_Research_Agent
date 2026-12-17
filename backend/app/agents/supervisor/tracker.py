@@ -26,6 +26,9 @@ def utc_now() -> datetime:
 def empty_snapshot(max_attempts: int) -> dict[str, Any]:
     return {
         "plan": [],
+        "plan_notes": [],
+        "question": None,
+        "cross_checks": [],
         "statuses": {node: "pending" for node in WORKFLOW_NODES},
         "attempts": {},
         "errors": {},

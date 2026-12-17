@@ -25,7 +25,8 @@ from .market_data import (
     normalize_ticker,
     search_stocks,
 )
-from .models import ResearchTask, SavedStock, User, UserPreference
+from .agents.supervisor.graph import TASK_RESULT_KIND
+from .models import AgentResult, ResearchTask, SavedStock, User, UserPreference
 from .news_sentiment import run_news_sentiment_analysis
 from .research_workflow_api import router as research_workflow_router
 from .technical_analysis import run_technical_analysis
@@ -297,6 +298,13 @@ def research_report(
     )
     if not task:
         raise HTTPException(status_code=404, detail="Research report not found")
+    result = task.result_json
+    if isinstance(result, dict) and result.get("kind") == TASK_RESULT_KIND:
+        # Supervisor runs store a pointer here; existing clients still get the fundamental payload.
+        fundamental = db.scalar(select(AgentResult).where(
+            AgentResult.task_id == task.task_id, AgentResult.agent_name == "fundamental"
+        ))
+        result = fundamental.output_json if fundamental and fundamental.output_json else None
     return ResearchReportResponse(
         task_id=task.task_id,
         ticker=task.ticker,
@@ -306,7 +314,7 @@ def research_report(
         error_message=task.error_message,
         created_at=task.created_at,
         completed_at=task.completed_at,
-        result=task.result_json,
+        result=result,
     )
 
 

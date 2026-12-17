@@ -22,7 +22,10 @@ from ..risk.config import risk_settings
 from ..risk.schemas import RiskInput
 from ..risk.scoring import agent_stances, stance_conflicts
 from .config import SupervisorSettings, supervisor_settings
-from .runners import AgentContext, AgentRunners, default_runners, validate_output
+from .crosscheck import cross_checks, mismatch_conflicts
+from .report import build_report
+from .resolution import resolve_conflict
+from .runners import AgentContext, AgentRunners, default_runners, is_retryable_error, validate_output
 from .state import ANALYSIS_AGENTS, REQUIRED_AGENTS, RESET, ResearchState
 from .tracker import SessionFactory, Tracker
 
@@ -37,28 +40,75 @@ LABELS = {
 DOWNSTREAM = ("risk", "conflicts", "report")
 
 
-def run_with_timeout(fn: Callable[[], Any], timeout: float) -> tuple[Any, str | None, float]:
-    """Run fn in a worker thread. Returns (output, error, seconds). Never raises."""
+SMA_LONG_WINDOW = 200  # the technical agent's longest moving average
+
+
+def run_with_timeout(fn: Callable[[], Any], timeout: float) -> tuple[Any, str | None, float, bool]:
+    """Run fn in a worker thread. Returns (output, error, seconds, retryable). Never raises."""
     started = time.perf_counter()
     pool = ThreadPoolExecutor(max_workers=1)
     future = pool.submit(fn)
     try:
-        return future.result(timeout=timeout), None, time.perf_counter() - started
+        return future.result(timeout=timeout), None, time.perf_counter() - started, True
     except FutureTimeout:
-        return None, f"Timed out after {timeout:g}s", time.perf_counter() - started
+        return None, f"Timed out after {timeout:g}s", time.perf_counter() - started, True
     except Exception as exc:  # noqa: BLE001 - one agent crashing must not crash the graph
-        return None, f"{type(exc).__name__}: {exc}", time.perf_counter() - started
+        return None, f"{type(exc).__name__}: {exc}", time.perf_counter() - started, is_retryable_error(exc)
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
 
 
-def generate_report(state: ResearchState) -> dict[str, Any]:
-    """TODO(report agent): call the Report Generation agent here once it exists.
+def generate_report(state: ResearchState, snapshot: dict[str, Any]) -> dict[str, Any]:
+    """Build the consolidated, rule-based report from the agents' outputs and the workflow snapshot."""
+    return build_report(
+        ticker=state["ticker"],
+        market=state["market"],
+        period=state["period"],
+        question=state.get("question"),
+        results={k: v for k, v in (state.get("results") or {}).items() if v is not None},
+        statuses={**snapshot["statuses"], **(state.get("statuses") or {})},
+        errors={**snapshot["errors"], **(state.get("errors") or {})},
+        conflicts=list(snapshot.get("conflicts") or []),
+        market_data=state.get("market_data"),
+    )
 
-    For now this only marks the task as ready, listing which analyses the report can use.
+
+TASK_RESULT_KIND = "supervisor_workflow"
+
+
+def task_result_pointer(task_id: int, report: dict[str, Any], statuses: dict[str, str]) -> dict[str, Any]:
+    """Small research_tasks.result_json: where the report lives and how each agent ended.
+
+    The fundamental payload stays in agent_results; GET /api/research/history/{id} resolves it from there.
     """
-    available = sorted(name for name, output in (state.get("results") or {}).items() if output is not None)
-    return {"status": "ready_for_report", "available_analyses": available, "generated": False}
+    return {
+        "kind": TASK_RESULT_KIND,
+        "report": {
+            "stored_in": "research_workflows.snapshot_json.report",
+            "status_url": f"/api/research/{task_id}/status",
+            "status": report.get("status"),
+            "generated": bool(report.get("generated")),
+        },
+        "agent_statuses": {name: statuses.get(name) for name in (*ANALYSIS_AGENTS, "risk")},
+    }
+
+
+def _stance_items(risk: Any, stances: Any) -> list[dict[str, Any]]:
+    """Bullish-vs-bearish items. Reuses the list run_risk_agent already stored when risk ran."""
+    if risk is not None:
+        source_items = [item for item in risk.conflicts if " vs " in item.source]
+    else:
+        source_items = stance_conflicts(stances)
+    return [
+        {
+            "type": "stance",
+            "agents": [part.strip() for part in item.source.split(" vs ")],
+            "severity": item.severity,
+            "title": item.description,
+            "explanation": item.evidence,
+        }
+        for item in source_items
+    ]
 
 
 def _context(state: ResearchState) -> AgentContext:
@@ -106,7 +156,10 @@ def build_graph(
     def plan_node(state: ResearchState) -> dict[str, Any]:
         started = time.perf_counter()
         tracker.set_node("plan", "running")
-        events = [emit("plan", "info", f"Planning research for {state['ticker']} ({state['market']}, {state['period']})")]
+        opening = f"Planning research for {state['ticker']} ({state['market']}, {state['period']})"
+        if state.get("question"):
+            opening += f'. Question: "{state["question"]}"'
+        events = [emit("plan", "info", opening)]
         if state["market"] not in ALLOWED_MARKETS:
             return fail_task(state, "plan", f"Unsupported market '{state['market']}'. Use US, NSE or BSE.", started)
         if state["period"] not in ALLOWED_PERIODS:
@@ -150,7 +203,7 @@ def build_graph(
         started = time.perf_counter()
         tracker.set_node("collect", "running")
         events = [emit("collect", "info", "Fetching market data once for all agents")]
-        data, error, _ = run_with_timeout(
+        data, error, _, _ = run_with_timeout(
             lambda: runners.collect(state["ticker"], state["period"], state["market"]), settings.agent_timeout_seconds
         )
         prices = getattr(data, "prices", None) if data is not None else None
@@ -159,22 +212,41 @@ def build_graph(
             return fail_task(state, "collect", f"Market data unavailable for {state['ticker']}: {reason}", started)
 
         benchmark_ticker = risk_settings.benchmark_ticker(state["market"])
-        benchmark, bench_error, _ = run_with_timeout(
+        benchmark, bench_error, _, _ = run_with_timeout(
             lambda: runners.benchmark(benchmark_ticker, state["period"], state["market"]), settings.agent_timeout_seconds
         )
-        if bench_error:
-            events.append(emit("collect", "warning", f"Benchmark {benchmark_ticker} unavailable: {bench_error}"))
         duration = time.perf_counter() - started
         tracker.set_node("collect", "success", duration=duration)
         events.append(emit("collect", "success", f"Collected {len(prices)} daily prices", duration))
+
+        # Plan the rest of the pass from what was collected. Notes explain each decision.
+        notes = plan_notes(state, len(prices), benchmark_ticker, benchmark, bench_error)
+        tracker.update(plan_notes=notes)
+        for note in notes:
+            events.append(emit("plan", "warning", f"Plan note: {note}"))
         return {
             "market_data": data,
             "benchmark_ticker": benchmark_ticker,
             "benchmark_data": benchmark,
+            "plan_notes": notes,
             "statuses": {"collect": "success"},
             "durations": {"collect": round(duration, 3)},
             "events": events,
         }
+
+    def plan_notes(state: ResearchState, price_count: int, benchmark_ticker: str, benchmark: Any,
+                   bench_error: str | None) -> list[str]:
+        notes: list[str] = []
+        to_run = state.get("to_run") or []
+        if "technical" in to_run and price_count < SMA_LONG_WINDOW:
+            notes.append(f"Only {price_count} daily prices were collected, fewer than the {SMA_LONG_WINDOW} sessions "
+                         f"the long moving average (SMA {SMA_LONG_WINDOW}) needs, so it will be empty. "
+                         f"Technical analysis still runs.")
+        if "risk" in (state.get("plan") or []) and (bench_error or not getattr(benchmark, "prices", None)):
+            reason = bench_error or "no prices were returned"
+            notes.append(f"Benchmark {benchmark_ticker} download failed ({reason}), so returns relative to the "
+                         f"benchmark (beta, correlation, tracking error) are unavailable to risk.")
+        return notes
 
     def after_collect(state: ResearchState) -> list[str] | str:
         return END if state.get("fatal_error") else list(ANALYSIS_AGENTS)
@@ -187,9 +259,9 @@ def build_graph(
     def attempt(state: ResearchState, agent: str, attempt_number: int) -> dict[str, Any]:
         tracker.set_node(agent, "running", attempts=attempt_number)
         emit(agent, "info", f"{LABELS[agent]} agent started (attempt {attempt_number}/{max_attempts})")
-        output, error, duration = run_with_timeout(lambda: runners.agent(agent)(_context(state)),
-                                                   settings.agent_timeout_seconds)
-        return {"output": output, "error": error, "duration": duration}
+        output, error, duration, retryable = run_with_timeout(lambda: runners.agent(agent)(_context(state)),
+                                                              settings.agent_timeout_seconds)
+        return {"output": output, "error": error, "duration": duration, "retryable": retryable}
 
     def make_agent_node(agent: str) -> Callable[[ResearchState], dict[str, Any]]:
         def node(state: ResearchState) -> dict[str, Any]:
@@ -211,18 +283,29 @@ def build_graph(
             total = (state.get("durations") or {}).get(agent, 0.0) + outcome["duration"]
             update["durations"][agent] = round(total, 3)
             if outcome["error"]:
-                status, output, error = "invalid", None, outcome["error"]
+                status, output, error, retryable = "invalid", None, outcome["error"], outcome["retryable"]
             else:
                 checked = validate_output(agent, outcome["output"])
-                status, output, error = checked.status, checked.output, checked.error
+                status, output, error, retryable = checked.status, checked.output, checked.error, checked.retryable
             if status in ("success", "partial"):
                 update["results"][agent] = output
                 update["statuses"][agent] = status
                 tracker.set_node(agent, status, attempts=attempts, error=None, duration=total)
                 tracker.save_agent_result(agent, status, output, None)
-                note = " (partial data)" if status == "partial" else ""
+                if agent == "news" and getattr(output, "sentiment", None) == "insufficient_data":
+                    note = " (sentiment is insufficient_data: marked partial, not retried)"
+                else:
+                    note = " (partial data)" if status == "partial" else ""
                 update["events"].append(emit(agent, "success" if status == "success" else "warning",
                                              f"{LABELS[agent]} output validated{note}", outcome["duration"]))
+            elif not retryable:
+                message = f"{LABELS[agent]} unavailable: required data is missing, so the call was not retried ({error})"
+                update["results"][agent] = None
+                update["statuses"][agent] = "failed"
+                update["errors"][agent] = message
+                tracker.set_node(agent, "failed", attempts=attempts, error=message, duration=total)
+                tracker.save_agent_result(agent, "failed", None, message)
+                update["events"].append(emit(agent, "error", message, outcome["duration"]))
             elif attempts < max_attempts:
                 queue.append(agent)
                 wait = settings.backoff_seconds(attempts)
@@ -277,6 +360,7 @@ def build_graph(
         tracker.update(missing_inputs=missing)
         total = 0.0
         error: str | None = None
+        number = 0
         for number in range(1, max_attempts + 1):
             if number > 1:
                 sleep(settings.backoff_seconds(number - 1))
@@ -292,15 +376,21 @@ def build_graph(
                         "attempts": {"risk": number}, "durations": {"risk": round(total, 3)},
                         "missing_inputs": missing, "events": events}
             error = outcome["error"] or (checked.error if checked else "invalid output")
+            retryable = outcome["retryable"] if outcome["error"] else bool(checked and checked.retryable)
+            if not retryable:
+                break
             if number < max_attempts:
                 events.append(emit("risk", "warning", f"Risk attempt {number} failed: {error}"))
-        retries = max_attempts - 1
-        message = f"Risk unavailable after {retries} retr{'y' if retries == 1 else 'ies'}: {error}"
-        tracker.set_node("risk", "failed", attempts=max_attempts, error=message, duration=total)
+        retries = number - 1
+        if number < max_attempts or not retryable:
+            message = f"Risk unavailable: required data is missing, so the call was not retried ({error})"
+        else:
+            message = f"Risk unavailable after {retries} retr{'y' if retries == 1 else 'ies'}: {error}"
+        tracker.set_node("risk", "failed", attempts=number, error=message, duration=total)
         tracker.save_agent_result("risk", "failed", None, message)
         events.append(emit("risk", "error", message))
         return {"results": {"risk": None}, "statuses": {"risk": "failed"}, "errors": {"risk": message},
-                "attempts": {"risk": max_attempts}, "durations": {"risk": round(total, 3)},
+                "attempts": {"risk": number}, "durations": {"risk": round(total, 3)},
                 "missing_inputs": missing, "events": events}
 
     # ---------- conflicts ----------
@@ -317,15 +407,20 @@ def build_graph(
                     ticker=state["ticker"], fundamental=results.get("fundamental"),
                     technical=results.get("technical"), news=results.get("news"),
                 ), [])
-            items = [
-                {
-                    "agents": [part.strip() for part in item.source.split(" vs ")],
-                    "severity": item.severity,
-                    "title": item.description,
-                    "explanation": item.evidence,
-                }
-                for item in stance_conflicts(stances)
-            ]
+            statuses = {**tracker.snapshot["statuses"], **(state.get("statuses") or {})}
+            items = _stance_items(risk, stances)
+            for item in items:
+                item["resolution"] = resolve_conflict(item, results, statuses, stances)
+            events = []
+            checks: list[dict[str, Any]] = []
+            if risk is not None:  # cross-check only after risk succeeded
+                checks = cross_checks(state.get("market_data"), results.get("technical"), risk)
+                items += mismatch_conflicts(checks)
+                for check in checks:
+                    level = {"mismatch": "warning", "matched": "success"}.get(check["status"], "info")
+                    events.append(emit("conflicts", level, f"Cross-check {check['check']}: {check['note']}"))
+            else:
+                events.append(emit("conflicts", "info", "Cross-checks skipped: risk output is unavailable"))
         except Exception as exc:  # noqa: BLE001
             duration = time.perf_counter() - started
             message = f"Conflict check failed: {type(exc).__name__}: {exc}"
@@ -333,11 +428,12 @@ def build_graph(
             return {"conflicts": [], "statuses": {"conflicts": "failed"}, "events": [emit("conflicts", "error", message)]}
         duration = time.perf_counter() - started
         tracker.set_node("conflicts", "success", duration=duration)
-        tracker.update(conflicts=items)
+        tracker.update(conflicts=items, cross_checks=checks)
         message = f"{len(items)} cross-agent conflict(s) found" if items else "No cross-agent conflicts"
         level = "warning" if items else "success"
-        return {"conflicts": items, "statuses": {"conflicts": "success"},
-                "durations": {"conflicts": round(duration, 3)}, "events": [emit("conflicts", level, message, duration)]}
+        events.append(emit("conflicts", level, message, duration))
+        return {"conflicts": items, "cross_checks": checks, "statuses": {"conflicts": "success"},
+                "durations": {"conflicts": round(duration, 3)}, "events": events}
 
     # ---------- report gate ----------
 
@@ -354,11 +450,11 @@ def build_graph(
             for a in (*ANALYSIS_AGENTS, "risk") if statuses.get(a) in ("failed", "skipped")
         ]
         if not not_ready:
-            report = generate_report(state)
+            report = generate_report(state, tracker.snapshot)
             all_success = all(statuses.get(a) == "success" for a in planned_agents)
             final = "completed" if all_success and len(planned_agents) == 4 else "partial"
             node_status, level = "success", "success"
-            message = "All required analyses are available; task is ready for report generation"
+            message = f"Report generated with {len(report['sections'])} sections"
         else:
             report = {"status": "not_generated",
                       "reason": "Missing required analyses: " + ", ".join(f"{a} ({statuses.get(a)})" for a in not_ready)}
@@ -368,12 +464,11 @@ def build_graph(
         duration = time.perf_counter() - started
         tracker.set_node("report", node_status, duration=duration)
         tracker.update(report=report, final_status=final, unavailable=unavailable, finished_at=time.time())
-        fundamental = (state.get("results") or {}).get("fundamental")
         tracker.set_task(
             final,
             finished=True,
             error="; ".join(unavailable) or None,
-            result=fundamental.model_dump(mode="json") if isinstance(fundamental, BaseModel) else None,
+            result=task_result_pointer(state["task_id"], report, statuses),
         )
         events = [emit("report", level, message, duration),
                   emit("plan", "success" if final == "completed" else "warning", f"Research finished: {final}")]
@@ -421,6 +516,7 @@ def run_research_task(
     agents: list[str] | None = None,
     rerun: list[str] | None = None,
     previous_results: dict[str, Any] | None = None,
+    question: str | None = None,
     session_factory: SessionFactory | None = None,
     runners: AgentRunners | None = None,
     settings: SupervisorSettings = supervisor_settings,
@@ -434,12 +530,13 @@ def run_research_task(
             tracker.snapshot["attempts"].pop(name, None)
             tracker.set_node(name, "pending", error=None)
         tracker.update(final_status=None, report=None, finished_at=None, started_at=time.time())
+        question = question if question is not None else tracker.snapshot.get("question")
     else:
-        tracker.update(started_at=time.time())
+        tracker.update(started_at=time.time(), question=question)
     graph = build_graph(tracker, runners or default_runners(), settings, sleep)
     initial: ResearchState = {
         "task_id": task_id, "user_id": user_id, "ticker": ticker, "market": market, "period": period,
-        "requested_agents": agents, "rerun": rerun, "results": dict(previous_results or {}),  # type: ignore[typeddict-unknown-key]
+        "requested_agents": agents, "rerun": rerun, "question": question, "results": dict(previous_results or {}),  # type: ignore[typeddict-unknown-key]
         "statuses": {k: v for k, v in tracker.snapshot["statuses"].items() if not rerun or k not in (*rerun, *DOWNSTREAM)},
         "attempts": {}, "errors": {}, "durations": {}, "events": [], "retry_queue": [],
     }
