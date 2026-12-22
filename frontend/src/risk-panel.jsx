@@ -40,7 +40,7 @@ function RiskGauge({ score, level }) {
   );
 }
 
-function RiskPlot({ label, traces, layout, height = 280 }) {
+export function RiskPlot({ label, traces, layout, height = 280 }) {
   const elementRef = useRef(null);
   const [error, setError] = useState("");
   useEffect(() => {

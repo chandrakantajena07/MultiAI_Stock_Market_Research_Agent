@@ -18,6 +18,9 @@ from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel
 
 from ...market_data import normalize_ticker
+from ..report import generate_report as generate_full_report
+from ..report import inputs_from_state, save_report
+from ..report.agent import ReportLLMClient
 from ..risk.config import risk_settings
 from ..risk.schemas import RiskInput
 from ..risk.scoring import agent_stances, stance_conflicts
@@ -128,6 +131,7 @@ def build_graph(
     runners: AgentRunners,
     settings: SupervisorSettings = supervisor_settings,
     sleep: Callable[[float], None] = time.sleep,
+    report_llm: ReportLLMClient | None = None,
 ):
     max_attempts = settings.max_attempts
 
@@ -437,9 +441,41 @@ def build_graph(
 
     # ---------- report gate ----------
 
+    def full_report(state: ResearchState) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """Module 8: tagged, cited report saved to research_reports. A failure here never fails the task."""
+        events = [emit("report", "info", "Generating the tagged, cited research report"
+                       + (" with AI interpretation" if report_llm is not None else " (rule-based, no LLM)"))]
+        session = tracker.session_factory()
+        try:
+            built = generate_full_report(inputs_from_state(state, tracker.snapshot), report_llm)
+            save_report(session, state["user_id"], built)
+        except Exception as exc:  # noqa: BLE001
+            session.rollback()
+            logger.exception("Report generation failed for task %s", state["task_id"])
+            message = f"Research report could not be generated: {type(exc).__name__}: {exc}"
+            events.append(emit("report", "error", message))
+            return {"status": "failed", "error": message}, events
+        finally:
+            session.close()
+        quality = built.metadata.get("quality") or {}
+        removed = quality.get("ai_sentences_removed") or 0
+        level = "success" if built.status == "complete" else "warning"
+        detail = f"{len(built.sources)} sources, citation coverage {quality.get('citation_coverage')}"
+        if removed:
+            detail += f", {removed} ungrounded AI sentence(s) removed"
+        events.append(emit("report", level, f"Research report saved ({built.status}): {detail}"))
+        for reason in built.metadata.get("partial_reasons") or []:
+            events.append(emit("report", "warning", f"Report partial: {reason}"))
+        return {
+            "status": built.status,
+            "url": f"/api/research/{state['task_id']}/report",
+            "partial_reasons": built.metadata.get("partial_reasons") or [],
+        }, events  # quality metrics stay on the stored report: this snapshot copy carries agent figures only
+
     def report_node(state: ResearchState) -> dict[str, Any]:
         started = time.perf_counter()
         tracker.set_node("report", "running")
+        full_events: list[dict[str, Any]] = []
         statuses = {**tracker.snapshot["statuses"], **(state.get("statuses") or {})}
         errors = {**tracker.snapshot["errors"], **(state.get("errors") or {})}
         usable = {"success", "partial"}
@@ -455,6 +491,10 @@ def build_graph(
             final = "completed" if all_success and len(planned_agents) == 4 else "partial"
             node_status, level = "success", "success"
             message = f"Report generated with {len(report['sections'])} sections"
+            full, full_events = full_report(state)
+            report["full_report"] = full
+            if full.get("status") != "complete":
+                final = "partial"
         else:
             report = {"status": "not_generated",
                       "reason": "Missing required analyses: " + ", ".join(f"{a} ({statuses.get(a)})" for a in not_ready)}
@@ -470,7 +510,7 @@ def build_graph(
             error="; ".join(unavailable) or None,
             result=task_result_pointer(state["task_id"], report, statuses),
         )
-        events = [emit("report", level, message, duration),
+        events = [*full_events, emit("report", level, message, duration),
                   emit("plan", "success" if final == "completed" else "warning", f"Research finished: {final}")]
         return {"report": report, "final_status": final, "statuses": {"report": node_status},
                 "durations": {"report": round(duration, 3)}, "events": events}
@@ -521,6 +561,7 @@ def run_research_task(
     runners: AgentRunners | None = None,
     settings: SupervisorSettings = supervisor_settings,
     sleep: Callable[[float], None] = time.sleep,
+    report_llm: ReportLLMClient | None = None,
 ) -> ResearchState:
     """Run the whole supervisor graph for one task. Safe to call from a background task: never raises."""
     tracker = Tracker(task_id, ticker, session_factory or _session_factory(), settings.max_attempts)
@@ -533,7 +574,7 @@ def run_research_task(
         question = question if question is not None else tracker.snapshot.get("question")
     else:
         tracker.update(started_at=time.time(), question=question)
-    graph = build_graph(tracker, runners or default_runners(), settings, sleep)
+    graph = build_graph(tracker, runners or default_runners(), settings, sleep, report_llm)
     initial: ResearchState = {
         "task_id": task_id, "user_id": user_id, "ticker": ticker, "market": market, "period": period,
         "requested_agents": agents, "rerun": rerun, "question": question, "results": dict(previous_results or {}),  # type: ignore[typeddict-unknown-key]

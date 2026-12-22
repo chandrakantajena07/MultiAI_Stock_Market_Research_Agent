@@ -4,7 +4,7 @@ import { request } from "./api.js";
 const TERMINAL = new Set(["completed", "partial", "failed"]);
 const AGENT_CARDS = ["fundamental", "technical", "news", "risk"];
 const RETRYABLE = new Set(["fundamental", "technical", "news"]);
-export const AGENT_TABS = { fundamental: "fundamentals", technical: "technical", news: "news", risk: "risk" };
+export const AGENT_TABS = { fundamental: "fundamentals", technical: "technical", news: "news", risk: "risk", report: "report" };
 const LEVEL_ICONS = { info: "•", success: "✓", warning: "!", error: "✕" };
 const STATUS_LABELS = {
   pending: "Pending", running: "Running", success: "Success", partial: "Partial", failed: "Failed",
@@ -189,7 +189,22 @@ const SECTION_TITLES = {
   fundamental: "Fundamental", technical: "Technical", news: "News", risk: "Risk", market_data: "Collected market data",
 };
 
-function ReportView({ report }) {
+function FullReportLink({ full, onOpen }) {
+  if (!full) return null;
+  if (full.status === "failed") return <p className="error" role="alert">{full.error}</p>;
+  return (
+    <div className={`wf-full-report ${full.status}`}>
+      <span>
+        <strong>Final step: tagged research report</strong> ·{" "}
+        <span className={`report-status ${full.status}`}>{full.status}</span>
+        {full.partial_reasons?.length > 0 && <small className="muted"> {full.partial_reasons.join(" ")}</small>}
+      </span>
+      <button type="button" className="primary-button" onClick={onOpen}>Open report</button>
+    </div>
+  );
+}
+
+function ReportView({ report, onOpen }) {
   if (!report?.generated) return null;
   return (
     <section className="wf-report" aria-labelledby="wf-report-title">
@@ -197,6 +212,7 @@ function ReportView({ report }) {
         <h4 id="wf-report-title">Research report</h4>
         <span className="basis-badge calculated">Calculated from agent outputs</span>
       </div>
+      <FullReportLink full={report.full_report} onOpen={onOpen} />
       {report.question && <p className="wf-question">Question: “{report.question}”</p>}
       <p className="wf-overview">{report.overview}</p>
       <div className="wf-report-grid">
@@ -516,7 +532,7 @@ export function ResearchWorkflowPanel({ ticker, market, period, onViewResult, on
             <ActivityLog events={events} live={live} />
             <ConflictsPanel conflicts={task.conflicts || []} checks={task.cross_checks} finished={!running} />
           </div>
-          <ReportView report={task.report} />
+          <ReportView report={task.report} onOpen={() => onViewResult?.("report", task)} />
         </>
       )}
 

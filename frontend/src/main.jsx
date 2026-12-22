@@ -18,6 +18,7 @@ import {
 } from "./research-dashboard.jsx";
 import { RiskPanel, RiskPrintSummary, riskMarkdown } from "./risk-panel.jsx";
 import { AGENT_TABS, ResearchWorkflowPanel } from "./workflow-panel.jsx";
+import { ReportPanel } from "./report-panel.jsx";
 import "./styles.css";
 
 let googleCredentialHandler = null;
@@ -228,6 +229,7 @@ const dashboardTabs = [
 
 function Workspace({ user, onLogout }) {
   const [activeTab, setActiveTab] = useState("research");
+  const [reportTask, setReportTask] = useState(null); // { ticker, id } of the workflow run whose report to show
   const [researchTab, setResearchTab] = useState(() => {
     const requestedTab = new URLSearchParams(window.location.search).get("tab");
     return researchTabs.some((tab) => tab.id === requestedTab) ? requestedTab : "overview";
@@ -451,6 +453,7 @@ function Workspace({ user, onLogout }) {
   }
 
   async function handleWorkflowFinished(task) {
+    setReportTask({ ticker: task.ticker, id: task.task_id });
     try {
       await loadWorkflowResult(task);
       await refreshHistory();
@@ -461,6 +464,7 @@ function Workspace({ user, onLogout }) {
 
   async function viewWorkflowResult(agent, task) {
     const tab = AGENT_TABS[agent];
+    setReportTask({ ticker: task.ticker, id: task.task_id });
     if (analysis && analysis.ticker === task.ticker) {
       await selectResearchTab(tab);
       return;
@@ -909,7 +913,7 @@ function Workspace({ user, onLogout }) {
 
       {analysis && (
         <section className="analysis-results">
-          {researchTab !== "risk" && <RiskPrintSummary risk={currentRisk} />}
+          {researchTab !== "risk" && researchTab !== "report" && <RiskPrintSummary risk={currentRisk} />}
           <StockHeader
             analysis={analysis}
             quote={quote}
@@ -1071,10 +1075,11 @@ function Workspace({ user, onLogout }) {
             <RiskPanel ticker={analysis.ticker} market={analysis.market} onResult={setRiskReport} />
           )}
           {researchTab === "report" && (
-            <section id={`research-panel-${researchTab}`} role="tabpanel" aria-labelledby={`research-tab-${researchTab}`} className="result-card placeholder-panel">
-              <h3>{researchTabs.find((tab) => tab.id === researchTab)?.label}</h3>
-              <p>Available once the Supervisor agent is enabled.</p>
-            </section>
+            <ReportPanel
+              key={analysis.ticker}
+              ticker={analysis.ticker}
+              taskId={reportTask?.ticker === analysis.ticker ? reportTask.id : null}
+            />
           )}
           {researchTab === "sources" && (
             <section id="research-panel-sources" role="tabpanel" aria-labelledby="research-tab-sources" className="result-card">

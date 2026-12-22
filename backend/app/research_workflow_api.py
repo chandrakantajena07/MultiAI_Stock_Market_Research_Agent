@@ -29,7 +29,8 @@ AGENT_NODES = (*ANALYSIS_AGENTS, "risk")
 AnalysisAgent = Literal["fundamental", "technical", "news"]
 
 # Overridable for tests: where the background run gets its DB sessions, agents, limits and sleep function.
-workflow_hooks: dict[str, Any] = {"session_factory": None, "runners": None, "settings": None, "sleep": None}
+workflow_hooks: dict[str, Any] = {"session_factory": None, "runners": None, "settings": None, "sleep": None,
+                                  "report_llm": None}  # report_llm: injected LLM client for the report agent
 
 
 def _session_factory() -> Callable[[], Session]:
@@ -78,7 +79,7 @@ def _owned_task(db: Session, task_id: int, user: User) -> ResearchTask:
 
 def _run_kwargs() -> dict[str, Any]:
     kwargs: dict[str, Any] = {"session_factory": _session_factory()}
-    for key in ("runners", "settings", "sleep"):
+    for key in ("runners", "settings", "sleep", "report_llm"):
         if workflow_hooks[key] is not None:
             kwargs[key] = workflow_hooks[key]
     return kwargs
