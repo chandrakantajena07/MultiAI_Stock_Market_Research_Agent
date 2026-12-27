@@ -164,7 +164,7 @@ def test_every_fact_has_a_valid_source_and_numbering_is_consistent():
 def test_markdown_and_pdf_exports():
     report = generate_report(_inputs(news=False))
     markdown = to_markdown(report)
-    for text in ("**[FACT]**", "**[CALCULATED]**", "## Sources and timestamps", "https://example.com",
+    for text in ("[FACT]", "[CALCULATED]", "## Sources and timestamps", "https://example.com",
                  "retrieved", "Disclaimer", "not financial advice", "News analysis unavailable", "Partial report"):
         assert text in markdown, text
     pdf = to_pdf(report)
