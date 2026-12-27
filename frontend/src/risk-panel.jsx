@@ -40,14 +40,19 @@ function RiskGauge({ score, level }) {
   );
 }
 
-export function RiskPlot({ label, traces, layout, height = 280 }) {
+export function RiskPlot({ label, traces, layout, height = 280, renderKey = 0, onRendered, className = "" }) {
   const elementRef = useRef(null);
   const [error, setError] = useState("");
+  const [ready, setReady] = useState(false);
+  const renderedRef = useRef(onRendered);
+  renderedRef.current = onRendered; // latest callback without re-rendering the chart
   useEffect(() => {
     const element = elementRef.current;
     if (!element) return undefined;
     let active = true;
     let plotly = null;
+    let observer = null;
+    const done = () => { if (active) renderedRef.current?.(); };
     import("plotly.js-dist-min").then(({ default: Plotly }) => {
       if (!active) return;
       plotly = Plotly;
@@ -68,18 +73,33 @@ export function RiskPlot({ label, traces, layout, height = 280 }) {
         xaxis: { gridcolor: grid, zerolinecolor: grid, ...layout.xaxis },
         yaxis: { gridcolor: grid, zerolinecolor: grid, ...layout.yaxis },
       }, { responsive: true, displaylogo: false })
-        .then(() => { if (active) setError(""); })
-        .catch((plotError) => { if (active) setError(`Chart rendering failed: ${plotError.message}`); });
-    }).catch((loadError) => { if (active) setError(`Chart library could not be loaded: ${loadError.message}`); });
+        .then(() => {
+          if (!active) return;
+          setError("");
+          setReady(true);
+          done();
+        })
+        .catch((plotError) => { if (active) { setError(`Chart rendering failed: ${plotError.message}`); done(); } });
+      if (typeof ResizeObserver !== "undefined") {
+        let width = element.clientWidth;
+        observer = new ResizeObserver(() => {
+          if (!active || Math.abs(element.clientWidth - width) < 2) return;
+          width = element.clientWidth;
+          Plotly.Plots.resize(element); // follows container changes, not only window resizes
+        });
+        observer.observe(element);
+      }
+    }).catch((loadError) => { if (active) { setError(`Chart library could not be loaded: ${loadError.message}`); done(); } });
     return () => {
       active = false;
+      observer?.disconnect();
       if (plotly) plotly.purge(element);
     };
-  }, [traces, layout, height]);
+  }, [traces, layout, height, renderKey]);
   return (
-    <figure className="result-card risk-chart" aria-label={label}>
+    <figure className={`result-card risk-chart ${className}`} aria-label={label}>
       <h4>{label}</h4>
-      <div ref={elementRef} className="risk-chart-canvas" style={{ minHeight: height }} />
+      <div ref={elementRef} className={`risk-chart-canvas ${ready || error ? "" : "is-loading"}`} style={{ minHeight: height }} />
       {error && <p className="error" role="alert">{error}</p>}
     </figure>
   );

@@ -231,7 +231,7 @@ function ReportView({ report, onOpen }) {
             ) : <p className="muted">No figures: this analysis is unavailable.</p>}
             {section.data_gaps.length > 0 && (
               <details><summary>{section.data_gaps.length} data gap(s)</summary>
-                <ul>{section.data_gaps.map((gap) => <li key={gap}>{gap}</li>)}</ul>
+                <ul>{section.data_gaps.map((gap, index) => <li key={`${index}-${gap}`}>{gap}</li>)}</ul>
               </details>
             )}
           </article>

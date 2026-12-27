@@ -1,7 +1,10 @@
 """Research report API (module 8): read, regenerate from saved agent results, export, and history. JWT-protected;
 every task and report must belong to the signed-in user."""
 
+import logging
+from collections import OrderedDict
 from typing import Any, Literal
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
@@ -10,13 +13,23 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .agents.report import ReportInputs, ResearchReport, generate_report, required_ready, save_report
-from .agents.report.export import to_markdown, to_pdf
+from .agents.report.export import report_filename, to_markdown, to_pdf
 from .agents.supervisor.runners import OUTPUT_SCHEMAS
 from .db import get_db
 from .models import AgentResult, ResearchReportRecord, ResearchTask, ResearchWorkflow, User
 from .research_workflow_api import TERMINAL, _owned_task, workflow_hooks, workflow_user
 
 router = APIRouter(prefix="/api/research", tags=["research reports"])
+logger = logging.getLogger(__name__)
+
+EXPORT_CACHE_SIZE = 32
+_export_cache: "OrderedDict[tuple[int, str, str], tuple[bytes, str]]" = OrderedDict()  # (task, version, fmt)
+MEDIA_TYPES = {"pdf": "application/pdf", "md": "text/markdown; charset=utf-8"}
+
+
+def invalidate_exports(task_id: int) -> None:
+    for key in [key for key in _export_cache if key[0] == task_id]:
+        _export_cache.pop(key, None)
 
 
 def _stored(db: Session, task_id: int) -> ResearchReportRecord:
@@ -26,9 +39,19 @@ def _stored(db: Session, task_id: int) -> ResearchReportRecord:
     return row
 
 
+def _validated(row: ResearchReportRecord) -> ResearchReport:
+    try:
+        return ResearchReport.model_validate(row.report_content or {})
+    except ValidationError as exc:
+        first = exc.errors()[0]
+        where = ".".join(str(part) for part in first["loc"])
+        raise HTTPException(status_code=422, detail=f"The saved report is invalid at {where}: {first['msg']}. "
+                                                    f"Regenerate it.") from exc
+
+
 def _report(db: Session, task_id: int, user: User) -> ResearchReport:
     _owned_task(db, task_id, user)
-    return ResearchReport.model_validate(_stored(db, task_id).report_content)
+    return _validated(_stored(db, task_id))
 
 
 @router.get("/reports")
@@ -107,6 +130,7 @@ def regenerate_report(task_id: int, user: User = Depends(workflow_user), db: Ses
     )
     report = generate_report(inputs, workflow_hooks.get("report_llm"))
     save_report(db, task.user_id, report)
+    invalidate_exports(task_id)
     legacy = dict(snapshot.get("report") or {})
     if legacy:
         legacy["full_report"] = {"status": report.status, "url": f"/api/research/{task_id}/report",
@@ -124,10 +148,31 @@ def export_report(
     user: User = Depends(workflow_user),
     db: Session = Depends(get_db),
 ) -> Response:
-    report = _report(db, task_id, user)
-    stem = f"{report.ticker}-report-{report.as_of or task_id}".replace("/", "-")
-    if format == "pdf":
-        return Response(to_pdf(report), media_type="application/pdf",
-                        headers={"Content-Disposition": f'attachment; filename="{stem}.pdf"'})
-    return Response(to_markdown(report), media_type="text/markdown; charset=utf-8",
-                    headers={"Content-Disposition": f'attachment; filename="{stem}.md"'})
+    """Download as {TICKER}_research_report_{YYYY-MM-DD}.md|pdf. Cached per report version until regenerated."""
+    _owned_task(db, task_id, user)
+    row = _stored(db, task_id)
+    report = _validated(row)
+    version = f"{report.generated_at.isoformat()}|{row.updated_at.isoformat() if row.updated_at else ''}"
+    key = (task_id, version, format)
+    cached = _export_cache.get(key)
+    if cached is not None:
+        _export_cache.move_to_end(key)
+        body, filename = cached
+        cache_state = "hit"
+    else:
+        try:
+            body = to_pdf(report) if format == "pdf" else to_markdown(report).encode("utf-8")
+        except Exception as exc:  # noqa: BLE001 - reported as a clear 500, never a stack trace
+            logger.exception("Report export failed for task %s (%s)", task_id, format)
+            raise HTTPException(status_code=500, detail=f"Could not build the {format.upper()} file: "
+                                                        f"{type(exc).__name__}") from exc
+        filename = report_filename(report, format)
+        invalidate_exports(task_id)  # drop files built from an older version of this report
+        _export_cache[key] = (body, filename)
+        while len(_export_cache) > EXPORT_CACHE_SIZE:
+            _export_cache.popitem(last=False)
+        cache_state = "miss"
+    disposition = f"attachment; filename=\"{filename}\"; filename*=UTF-8''{quote(filename)}"
+    return Response(body, media_type=MEDIA_TYPES[format],
+                    headers={"Content-Disposition": disposition, "X-Report-Cache": cache_state,
+                             "Cache-Control": "private, no-store", "Access-Control-Expose-Headers": "Content-Disposition"})
