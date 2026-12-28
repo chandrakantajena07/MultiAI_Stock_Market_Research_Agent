@@ -1,9 +1,14 @@
-from datetime import datetime
+from datetime import datetime, timezone
 
 from sqlalchemy import JSON, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .db import Base
+
+
+def utc_now() -> datetime:
+    """Current UTC time, stored naive (columns are timezone-less and always hold UTC)."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 class User(Base):
@@ -13,7 +18,7 @@ class User(Base):
     full_name: Mapped[str] = mapped_column(String(120), nullable=False)
     email: Mapped[str] = mapped_column(String(320), unique=True, index=True, nullable=False)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, nullable=False)
 
 
 class UserPreference(Base):
@@ -22,7 +27,7 @@ class UserPreference(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.user_id", ondelete="CASCADE"), primary_key=True)
     market: Mapped[str] = mapped_column(String(8), default="US", nullable=False)
     analysis_period: Mapped[str] = mapped_column(String(8), default="1y", nullable=False)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now, nullable=False)
 
 
 class SavedStock(Base):
@@ -36,7 +41,7 @@ class SavedStock(Base):
     ticker: Mapped[str] = mapped_column(String(30), nullable=False)
     market: Mapped[str] = mapped_column(String(8), nullable=False)
     watchlist_name: Mapped[str] = mapped_column(String(60), default="My Watchlist", nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, nullable=False)
 
 
 class ResearchTask(Base):
@@ -50,7 +55,7 @@ class ResearchTask(Base):
     status: Mapped[str] = mapped_column(String(20), default="running", nullable=False)
     result_json: Mapped[dict] = mapped_column(JSON, nullable=True)
     error_message: Mapped[str] = mapped_column(String(500), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, nullable=False)
     completed_at: Mapped[datetime] = mapped_column(DateTime, nullable=True)
 
 
@@ -65,7 +70,7 @@ class ResearchWorkflow(Base):
     task_id: Mapped[int] = mapped_column(ForeignKey("research_tasks.task_id", ondelete="CASCADE"), primary_key=True)
     snapshot_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     events_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now, nullable=False)
 
 
 class AgentResult(Base):
@@ -78,7 +83,7 @@ class AgentResult(Base):
     status: Mapped[str] = mapped_column(String(20), nullable=False)
     output_json: Mapped[dict] = mapped_column(JSON, nullable=True)
     error_message: Mapped[str] = mapped_column(String(500), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, nullable=False)
 
 
 class SourceDocument(Base):
@@ -97,7 +102,7 @@ class SourceDocument(Base):
     published_at: Mapped[datetime] = mapped_column(DateTime, nullable=True)
     retrieved_at: Mapped[datetime] = mapped_column(DateTime, nullable=True)
     content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, nullable=False)
 
 
 class ResearchReportRecord(Base):
@@ -114,5 +119,28 @@ class ResearchReportRecord(Base):
     report_content: Mapped[dict] = mapped_column(JSON, nullable=False)
     summary: Mapped[str] = mapped_column(Text, nullable=True)
     limitations: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now, nullable=False)
+
+
+class DataCacheEntry(Base):
+    """Short-lived cache for market data provider responses and report exports, shared by all instances."""
+
+    __tablename__ = "data_cache"
+
+    cache_key: Mapped[str] = mapped_column(String(255), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(40), index=True, nullable=False)
+    payload: Mapped[dict] = mapped_column(JSON, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, index=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, nullable=False)
+
+
+class UsageEvent(Base):
+    """One row per expensive action (research run, report regenerate), for per-user daily limits."""
+
+    __tablename__ = "usage_events"
+
+    usage_event_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.user_id", ondelete="CASCADE"), index=True, nullable=False)
+    action: Mapped[str] = mapped_column(String(40), index=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, index=True, nullable=False)

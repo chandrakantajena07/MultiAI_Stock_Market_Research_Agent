@@ -1,19 +1,24 @@
+import hmac
+import logging
 import secrets
+from collections.abc import AsyncIterator
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from google.auth.exceptions import GoogleAuthError
 from google.auth.transport.requests import Request as GoogleRequest
 from google.oauth2 import id_token
-from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import select, text
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from .agents.risk import RiskOutput, risk_node
 from .agents.risk.config import risk_settings
-from .config import settings
+from .config import APP_VERSION, settings
 from .db import Base, engine, get_db
 from .fundamental_analysis import run_fundamental_analysis
 from .market_data import (
@@ -25,8 +30,8 @@ from .market_data import (
     normalize_ticker,
     search_stocks,
 )
-from .agents.supervisor.graph import TASK_RESULT_KIND
-from .models import AgentResult, ResearchTask, SavedStock, User, UserPreference
+from .agents.supervisor.state import TASK_RESULT_KIND
+from .models import AgentResult, ResearchTask, SavedStock, User, UserPreference, utc_now
 from .news_sentiment import run_news_sentiment_analysis
 from .report_api import router as report_router
 from .research_workflow_api import router as research_workflow_router
@@ -58,22 +63,73 @@ from .schemas import (
     UserPreferenceUpdate,
 )
 from .security import create_access_token, get_user_id, hash_password, verify_password
+from .usage import enforce_daily_limit
 
-app = FastAPI(title="Multi-Agent Stock Research Analyst API")
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    # Production creates tables once (python -m app.init_db or POST /api/admin/init-db), never on every cold start.
+    if settings.create_tables_on_start:
+        Base.metadata.create_all(bind=engine)
+    yield
+
+
+app = FastAPI(
+    title="Multi-Agent Stock Research Analyst API",
+    version=APP_VERSION,
+    lifespan=lifespan,
+    docs_url=None if settings.is_production else "/docs",
+    redoc_url=None,
+    openapi_url=None if settings.is_production else "/openapi.json",
+)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[settings.frontend_origin],
+    allow_origins=settings.allowed_origins,  # an explicit list, never "*" with credentials
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "Accept", "Last-Event-ID"],
+    expose_headers=["Content-Disposition", "X-Report-Cache"],
+    max_age=600,
 )
 app.include_router(research_workflow_router)
 app.include_router(report_router)
 
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+}
 
-@app.on_event("startup")
-def create_tables() -> None:
-    Base.metadata.create_all(bind=engine)
+
+@app.middleware("http")
+async def guard_requests(request: Request, call_next):  # type: ignore[no-untyped-def]
+    length = request.headers.get("content-length")
+    if length and length.isdigit() and int(length) > settings.max_request_bytes:
+        return JSONResponse(status_code=413, content={"detail": "Request body is too large"})
+    response = await call_next(request)
+    for name, value in SECURITY_HEADERS.items():
+        response.headers.setdefault(name, value)
+    if settings.is_production:
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    return response
+
+
+@app.exception_handler(Exception)
+async def unhandled_error(request: Request, exc: Exception) -> JSONResponse:
+    # Logged without request bodies, tokens or user data; the client gets no stack trace.
+    logger.error("Unhandled %s on %s %s", type(exc).__name__, request.method, request.url.path, exc_info=exc)
+    return JSONResponse(status_code=500, content={"detail": "Something went wrong on the server. Please try again."})
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(_request: Request, exc: RequestValidationError) -> JSONResponse:
+    # Field errors only: the submitted values (which may include passwords) are not echoed back.
+    errors = [{"loc": list(e.get("loc", [])), "msg": e.get("msg", "Invalid value"), "type": e.get("type")}
+              for e in exc.errors()]
+    return JSONResponse(status_code=422, content={"detail": errors})
 
 
 def current_user(request: Request, db: Session = Depends(get_db)) -> User:
@@ -84,8 +140,25 @@ def current_user(request: Request, db: Session = Depends(get_db)) -> User:
 
 
 @app.get("/api/health")
-def health() -> dict[str, str]:
-    return {"status": "ok"}
+def health(response: Response, db: Session = Depends(get_db)) -> dict[str, str]:
+    """Liveness plus a database ping. No secrets or connection details."""
+    try:
+        db.execute(text("SELECT 1"))
+        database = "ok"
+    except SQLAlchemyError:
+        database = "unavailable"
+        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    return {"status": "ok" if database == "ok" else "degraded", "version": APP_VERSION, "database": database,
+            "environment": "production" if settings.is_production else "development"}
+
+
+@app.post("/api/admin/init-db", status_code=status.HTTP_200_OK)
+def init_database(x_admin_secret: str = Header(default="")) -> dict[str, str]:
+    """Create missing tables (idempotent). Disabled unless ADMIN_SECRET is set; send it as X-Admin-Secret."""
+    if not settings.admin_secret or not hmac.compare_digest(x_admin_secret, settings.admin_secret):
+        raise HTTPException(status_code=404, detail="Not found")
+    Base.metadata.create_all(bind=engine)
+    return {"status": "tables ready"}
 
 
 @app.get("/api/auth/google/config")
@@ -179,19 +252,19 @@ def fundamental_analysis(
         result = run_fundamental_analysis(ticker, payload.period, payload.market)
         task.status = "completed"
         task.result_json = result.model_dump(mode="json")
-        task.completed_at = datetime.utcnow()
+        task.completed_at = utc_now()
         db.commit()
         return result
     except ValueError as error:
         task.status = "failed"
         task.error_message = str(error)
-        task.completed_at = datetime.utcnow()
+        task.completed_at = utc_now()
         db.commit()
         raise HTTPException(status_code=422, detail=str(error)) from error
     except YFinanceError as error:
         task.status = "failed"
         task.error_message = str(error)
-        task.completed_at = datetime.utcnow()
+        task.completed_at = utc_now()
         db.commit()
         raise HTTPException(status_code=502, detail=str(error)) from error
 
@@ -225,13 +298,16 @@ def news_sentiment_analysis(
 @app.post("/api/research/risk", response_model=RiskOutput)
 def risk_analysis(
     payload: FundamentalAnalysisRequest,
-    _user: User = Depends(current_user),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
 ) -> RiskOutput:
     """Run the fundamental, technical and news agents in parallel, then the risk agent over their results."""
     try:
         ticker = normalize_ticker(payload.ticker, payload.market)
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
+    enforce_daily_limit(db, user.user_id, "research", settings.research_daily_limit, "research runs")
+    db.commit()
 
     def attempt(fn):
         try:
@@ -510,16 +586,18 @@ def _create_session(user: User, response: Response) -> TokenResponse:
         "access_token",
         token,
         httponly=True,
-        secure=False,
-        samesite="lax",
+        secure=settings.cookie_secure,  # HTTPS only in production (and whenever SameSite=None)
+        samesite=settings.cookie_samesite.lower(),  # type: ignore[arg-type]
         max_age=settings.jwt_expire_minutes * 60,
+        path="/",
     )
     return TokenResponse(access_token=token, token_type="bearer", user=user)
 
 
 @app.post("/api/auth/logout", status_code=status.HTTP_204_NO_CONTENT)
 def logout(response: Response) -> None:
-    response.delete_cookie("access_token")
+    response.delete_cookie("access_token", path="/", secure=settings.cookie_secure,
+                           samesite=settings.cookie_samesite.lower())  # type: ignore[arg-type]
 
 
 @app.get("/api/auth/me", response_model=UserResponse)

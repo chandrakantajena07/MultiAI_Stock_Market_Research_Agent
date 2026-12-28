@@ -51,3 +51,5 @@ class ResearchState(TypedDict, total=False):
     events: Annotated[list[dict[str, Any]], append_list]
     final_status: TaskStatus | None
     fatal_error: str | None
+
+TASK_RESULT_KIND = "supervisor_workflow"  # research_tasks.result_json["kind"] for supervisor runs

@@ -1,12 +1,18 @@
 import logging
 import math
 import re
+import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from datetime import date, datetime, timezone
 from typing import Any, TypeVar
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yfinance as yf
+
+from .config import settings
+from .data_cache import cached
 
 from .schemas import (
     BenchmarkComparisonResponse,
@@ -36,11 +42,28 @@ class YFinanceError(RuntimeError):
 
 
 def _call_provider(action: str, operation: Callable[[], Result]) -> Result:
-    try:
-        return operation()
-    except Exception as error:
-        logger.exception("Yahoo Finance failed while %s", action)
-        raise YFinanceError(f"Yahoo Finance could not {action}. Please try again later.") from error
+    """Call Yahoo Finance with a timeout and bounded retries (backoff 1s, 2s...). Never invents data on failure."""
+    attempts = 1 + max(0, settings.provider_retries)
+    last_error: Exception | None = None
+    for attempt in range(1, attempts + 1):
+        pool = ThreadPoolExecutor(max_workers=1)
+        future = pool.submit(operation)
+        try:
+            return future.result(timeout=settings.provider_timeout_seconds)
+        except FutureTimeout:
+            last_error = TimeoutError(f"no response within {settings.provider_timeout_seconds:g}s")
+        except Exception as error:  # noqa: BLE001 - provider errors are reported as YFinanceError
+            last_error = error
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+        if attempt < attempts:
+            time.sleep(2 ** (attempt - 1))
+    logger.warning("Yahoo Finance failed while %s after %s attempt(s): %s", action, attempts,
+                   type(last_error).__name__)
+    if isinstance(last_error, TimeoutError):
+        raise YFinanceError(f"Yahoo Finance did not respond in time while trying to {action}. Please try again.") \
+            from last_error
+    raise YFinanceError(f"Yahoo Finance could not {action}. Please try again later.") from last_error
 
 
 def _source(ticker: str, retrieved_at: datetime) -> DataSourceInfo:
@@ -84,6 +107,7 @@ def _belongs_to_market(ticker: str, exchange: str | None, market: str) -> bool:
     return not symbol.endswith((".NS", ".BO"))
 
 
+@cached("search")
 def search_stocks(query: str, market: str = "US", limit: int = 8) -> StockSearchResponse:
     normalized_query = query.strip()
     if len(normalized_query) < 2:
@@ -247,6 +271,7 @@ def build_market_data(
     )
 
 
+@cached(lambda interval="1d", **_: "prices" if interval in ("1d", "5d", "1wk", "1mo", "3mo") else "intraday")
 def fetch_market_data(
     ticker: str,
     period: str = "1y",
@@ -277,6 +302,7 @@ def fetch_market_data(
     return build_market_data(normalized_ticker, info, period, history, market, interval)
 
 
+@cached("quote")
 def fetch_stock_quote(ticker: str, market: str = "US") -> QuoteResponse:
     normalized_ticker = normalize_ticker(ticker, market)
     stock = yf.Ticker(normalized_ticker)
@@ -542,6 +568,7 @@ def fetch_benchmark_comparison(
     return build_benchmark_comparison(stock_data, fetch_benchmark_prices(benchmark_ticker, period, market))
 
 
+@cached("benchmark")
 def fetch_benchmark_prices(benchmark_ticker: str, period: str = "1y", market: str = "US") -> MarketDataResponse:
     """Daily history for an index such as ^GSPC or ^NSEI (no exchange suffix is added)."""
     if period not in ALLOWED_PERIODS:

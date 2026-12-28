@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { request } from "./api.js";
+import { apiUrl, notifyAuthExpired, request } from "./api.js";
 import { RiskPlot } from "./risk-panel.jsx";
 
 const TAGS = ["FACT", "CALCULATED", "AI"];
@@ -326,12 +326,13 @@ const STATUS_MESSAGES = {
 export async function downloadReportFile(path, fallbackName, signal) {
   let response;
   try {
-    response = await fetch(path, { credentials: "include", signal });
+    response = await fetch(apiUrl(path), { credentials: "include", signal });
   } catch (networkError) {
     if (networkError.name === "AbortError") throw networkError;
     throw new Error("Network error: the server could not be reached.");
   }
   if (!response.ok) {
+    if (response.status === 401) notifyAuthExpired(path);
     const body = await response.json().catch(() => ({}));
     const detail = typeof body.detail === "string" ? body.detail : "";
     throw new Error(STATUS_MESSAGES[response.status] ? `${STATUS_MESSAGES[response.status]}${detail && response.status >= 422 ? ` (${detail})` : ""}` : detail || `Download failed (HTTP ${response.status}).`);

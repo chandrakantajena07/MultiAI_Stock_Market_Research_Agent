@@ -109,7 +109,11 @@ def test_filename_format():
 
 # ---------- API ----------
 
-def test_export_api_filename_type_and_cache(env):  # noqa: F811
+def test_export_api_filename_type_and_cache(env, monkeypatch):  # noqa: F811
+    from app import data_cache
+
+    monkeypatch.setitem(data_cache.cache_hooks, "enabled", True)  # exports are cached in the shared DB cache
+    monkeypatch.setitem(data_cache.cache_hooks, "session_factory", env.session_factory)
     env.use(Agents())
     task_id = env.start()
     as_of = env.client.get(f"/api/research/{task_id}/report", headers=env.headers()).json()["as_of"]

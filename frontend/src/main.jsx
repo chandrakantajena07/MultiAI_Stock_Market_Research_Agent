@@ -6,7 +6,7 @@ import {
   formatPercent,
   formatPrice,
 } from "./format.js";
-import { request } from "./api.js";
+import { request, AUTH_EXPIRED_EVENT } from "./api.js";
 import {
   DataQualityDrawer,
   NewsSentimentPanel,
@@ -1140,6 +1140,12 @@ function App() {
   const [checkingSession, setCheckingSession] = useState(true);
   const [googleClientId, setGoogleClientId] = useState("");
   const [googleConfigError, setGoogleConfigError] = useState("");
+
+  useEffect(() => {
+    const expired = () => setUser(null); // any protected call answered 401: back to the sign-in screen
+    window.addEventListener(AUTH_EXPIRED_EVENT, expired);
+    return () => window.removeEventListener(AUTH_EXPIRED_EVENT, expired);
+  }, []);
 
   useEffect(() => {
     request("/api/auth/me")

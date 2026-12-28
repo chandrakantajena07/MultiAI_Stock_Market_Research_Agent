@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { request } from "./api.js";
 import { ReportDocument, ReportPanel, chartPlots, countCharts, normalizeReport } from "./report-panel.jsx";
 
-vi.mock("./api.js", () => ({ request: vi.fn() }));
+vi.mock("./api.js", () => ({ request: vi.fn(), apiUrl: (path) => path, notifyAuthExpired: vi.fn() }));
 
 const partial = {
   ticker: "TCS.NS",

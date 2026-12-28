@@ -7,8 +7,9 @@ import os
 import re
 import unicodedata
 from collections.abc import Iterable
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from functools import lru_cache
+from pathlib import Path
 from typing import Any
 from xml.sax.saxutils import escape, quoteattr
 
@@ -51,7 +52,7 @@ def report_date(report: ResearchReport) -> str:
     try:
         return date.fromisoformat(as_of).isoformat()
     except ValueError:
-        return (report.generated_at or datetime.utcnow()).date().isoformat()
+        return (report.generated_at or datetime.now(timezone.utc)).date().isoformat()
 
 
 def report_filename(report: ResearchReport, extension: str) -> str:
@@ -189,7 +190,9 @@ def to_markdown(report: ResearchReport) -> str:
 
 # ---------- PDF ----------
 
+BUNDLED_FONTS = Path(__file__).resolve().parents[2] / "assets" / "fonts"  # DejaVu Sans, shipped with the app
 FONT_CANDIDATES: tuple[tuple[str, str], ...] = (
+    (str(BUNDLED_FONTS / "DejaVuSans.ttf"), str(BUNDLED_FONTS / "DejaVuSans-Bold.ttf")),
     ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
     ("/usr/share/fonts/dejavu/DejaVuSans.ttf", "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf"),
     ("/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf"),

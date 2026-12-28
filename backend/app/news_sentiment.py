@@ -13,6 +13,7 @@ from .market_data import (
     _call_provider,
     normalize_ticker,
 )
+from .data_cache import cached
 from .schemas import (
     ConflictingReportCandidate,
     DataSourceInfo,
@@ -437,6 +438,7 @@ def _find_conflicting_reports(
     return conflicts
 
 
+@cached("news")
 def run_news_sentiment_analysis(
     ticker: str,
     market: str = "US",

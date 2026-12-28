@@ -13,6 +13,7 @@ from .market_data import (
     normalize_ticker,
     YFinanceError,
 )
+from .data_cache import cached
 from .schemas import (
     FinancialPeriod,
     FundamentalAnalysisResponse,
@@ -241,6 +242,7 @@ def _peer_comparisons(
     return peers, None
 
 
+@cached("fundamental")
 def run_fundamental_analysis(
     ticker: str,
     period: str = "1y",

@@ -8,6 +8,7 @@ Graph node ids differ from the display names where a display name is also a stat
 """
 
 import logging
+import math
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -29,7 +30,7 @@ from .crosscheck import cross_checks, mismatch_conflicts
 from .report import build_report
 from .resolution import resolve_conflict
 from .runners import AgentContext, AgentRunners, default_runners, is_retryable_error, validate_output
-from .state import ANALYSIS_AGENTS, REQUIRED_AGENTS, RESET, ResearchState
+from .state import ANALYSIS_AGENTS, REQUIRED_AGENTS, RESET, TASK_RESULT_KIND, ResearchState
 from .tracker import SessionFactory, Tracker
 
 logger = logging.getLogger(__name__)
@@ -41,6 +42,7 @@ LABELS = {
     "news": "News", "risk": "Risk", "conflicts": "Conflicts", "report": "Report",
 }
 DOWNSTREAM = ("risk", "conflicts", "report")
+DEADLINE_ERROR = "Stopped: the run's time limit was reached"
 
 
 SMA_LONG_WINDOW = 200  # the technical agent's longest moving average
@@ -76,7 +78,6 @@ def generate_report(state: ResearchState, snapshot: dict[str, Any]) -> dict[str,
     )
 
 
-TASK_RESULT_KIND = "supervisor_workflow"
 
 
 def task_result_pointer(task_id: int, report: dict[str, Any], statuses: dict[str, str]) -> dict[str, Any]:
@@ -132,8 +133,28 @@ def build_graph(
     settings: SupervisorSettings = supervisor_settings,
     sleep: Callable[[float], None] = time.sleep,
     report_llm: ReportLLMClient | None = None,
+    deadline: float | None = None,
 ):
+    """deadline: time.monotonic() value by which the whole run must end (None = no limit)."""
     max_attempts = settings.max_attempts
+    deadline_hit: list[str] = []
+
+    def remaining() -> float:
+        return math.inf if deadline is None else deadline - time.monotonic()
+
+    def time_left() -> float:
+        """Seconds agents may still use: the time to the deadline minus the time kept for risk and the report."""
+        return remaining() - settings.report_reserve_seconds
+
+    def agent_budget() -> float:
+        """Seconds one agent call may take: its own timeout, but never past time_left()."""
+        return min(settings.agent_timeout_seconds, time_left())
+
+    def note_deadline() -> None:
+        if not deadline_hit:
+            limit = f"{settings.run_deadline_seconds:g}s"
+            deadline_hit.append(f"Run stopped at the {limit} time limit; results finished before it are saved")
+            emit("plan", "warning", deadline_hit[0])
 
     def emit(node: str, level: str, message: str, duration: float | None = None) -> dict[str, Any]:
         return tracker.event(node, level, message, duration)
@@ -208,7 +229,7 @@ def build_graph(
         tracker.set_node("collect", "running")
         events = [emit("collect", "info", "Fetching market data once for all agents")]
         data, error, _, _ = run_with_timeout(
-            lambda: runners.collect(state["ticker"], state["period"], state["market"]), settings.agent_timeout_seconds
+            lambda: runners.collect(state["ticker"], state["period"], state["market"]), max(1.0, agent_budget())
         )
         prices = getattr(data, "prices", None) if data is not None else None
         if error or not prices or len(prices) < 2:
@@ -217,7 +238,7 @@ def build_graph(
 
         benchmark_ticker = risk_settings.benchmark_ticker(state["market"])
         benchmark, bench_error, _, _ = run_with_timeout(
-            lambda: runners.benchmark(benchmark_ticker, state["period"], state["market"]), settings.agent_timeout_seconds
+            lambda: runners.benchmark(benchmark_ticker, state["period"], state["market"]), max(1.0, agent_budget())
         )
         duration = time.perf_counter() - started
         tracker.set_node("collect", "success", duration=duration)
@@ -262,9 +283,12 @@ def build_graph(
 
     def attempt(state: ResearchState, agent: str, attempt_number: int) -> dict[str, Any]:
         tracker.set_node(agent, "running", attempts=attempt_number)
+        budget = agent_budget()
+        if time_left() < 1:
+            note_deadline()
+            return {"output": None, "error": DEADLINE_ERROR, "duration": 0.0, "retryable": False}
         emit(agent, "info", f"{LABELS[agent]} agent started (attempt {attempt_number}/{max_attempts})")
-        output, error, duration, retryable = run_with_timeout(lambda: runners.agent(agent)(_context(state)),
-                                                              settings.agent_timeout_seconds)
+        output, error, duration, retryable = run_with_timeout(lambda: runners.agent(agent)(_context(state)), budget)
         return {"output": output, "error": error, "duration": duration, "retryable": retryable}
 
     def make_agent_node(agent: str) -> Callable[[ResearchState], dict[str, Any]]:
@@ -302,6 +326,17 @@ def build_graph(
                     note = " (partial data)" if status == "partial" else ""
                 update["events"].append(emit(agent, "success" if status == "success" else "warning",
                                              f"{LABELS[agent]} output validated{note}", outcome["duration"]))
+            elif error == DEADLINE_ERROR or (retryable and attempts < max_attempts
+                                             and time_left() < settings.backoff_seconds(attempts) + 1):
+                note_deadline()
+                message = f"{LABELS[agent]} not finished: {deadline_hit[0]}" + (
+                    f" (last error: {error})" if error != DEADLINE_ERROR else "")
+                update["results"][agent] = None
+                update["statuses"][agent] = "failed"
+                update["errors"][agent] = message
+                tracker.set_node(agent, "failed", attempts=attempts, error=message, duration=total)
+                tracker.save_agent_result(agent, "failed", None, message)
+                update["events"].append(emit(agent, "error", message, outcome["duration"]))
             elif not retryable:
                 message = f"{LABELS[agent]} unavailable: required data is missing, so the call was not retried ({error})"
                 update["results"][agent] = None
@@ -447,7 +482,8 @@ def build_graph(
                        + (" with AI interpretation" if report_llm is not None else " (rule-based, no LLM)"))]
         session = tracker.session_factory()
         try:
-            built = generate_full_report(inputs_from_state(state, tracker.snapshot), report_llm)
+            built = generate_full_report(inputs_from_state(state, tracker.snapshot), report_llm,
+                                         timeout=max(5.0, min(45.0, remaining() - 5)))
             save_report(session, state["user_id"], built)
         except Exception as exc:  # noqa: BLE001
             session.rollback()
@@ -501,6 +537,9 @@ def build_graph(
             any_usable = any(statuses.get(a) in usable for a in planned_agents)
             final = "partial" if any_usable else "failed"
             node_status, level, message = "skipped", "error", report["reason"]
+        if deadline_hit:
+            final = "partial" if final != "failed" else final
+            unavailable = [*unavailable, deadline_hit[0]]
         duration = time.perf_counter() - started
         tracker.set_node("report", node_status, duration=duration)
         tracker.update(report=report, final_status=final, unavailable=unavailable, finished_at=time.time())
@@ -562,8 +601,14 @@ def run_research_task(
     settings: SupervisorSettings = supervisor_settings,
     sleep: Callable[[float], None] = time.sleep,
     report_llm: ReportLLMClient | None = None,
+    deadline: float | None = None,
 ) -> ResearchState:
-    """Run the whole supervisor graph for one task. Safe to call from a background task: never raises."""
+    """Run the whole supervisor graph for one task. Never raises.
+
+    deadline: time.monotonic() value the run must finish by; defaults to now + settings.run_deadline_seconds.
+    """
+    if deadline is None:
+        deadline = time.monotonic() + settings.run_deadline_seconds
     tracker = Tracker(task_id, ticker, session_factory or _session_factory(), settings.max_attempts)
     tracker.set_task("running")
     if rerun:
@@ -574,7 +619,7 @@ def run_research_task(
         question = question if question is not None else tracker.snapshot.get("question")
     else:
         tracker.update(started_at=time.time(), question=question)
-    graph = build_graph(tracker, runners or default_runners(), settings, sleep, report_llm)
+    graph = build_graph(tracker, runners or default_runners(), settings, sleep, report_llm, deadline)
     initial: ResearchState = {
         "task_id": task_id, "user_id": user_id, "ticker": ticker, "market": market, "period": period,
         "requested_agents": agents, "rerun": rerun, "question": question, "results": dict(previous_results or {}),  # type: ignore[typeddict-unknown-key]

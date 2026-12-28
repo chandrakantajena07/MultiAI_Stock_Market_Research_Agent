@@ -129,6 +129,7 @@ def env(monkeypatch):
     monkeypatch.setitem(api.workflow_hooks, "settings", SupervisorSettings(max_retries=2, agent_timeout_seconds=5,
                                                                          backoff_base_seconds=1, sse_poll_seconds=0.01))
     monkeypatch.setitem(api.workflow_hooks, "sleep", sleeps.append)
+    monkeypatch.setitem(api.workflow_hooks, "run_inline", True)  # one shared SQLite connection: no worker thread
 
     class Env:
         client = TestClient(app)
@@ -147,7 +148,18 @@ def env(monkeypatch):
                                         headers=self.headers(user_id))
             assert response.status_code == 202, response.text
             assert response.json()["status"] == "queued"
-            return response.json()["task_id"]
+            task_id = response.json()["task_id"]
+            assert response.json()["run_url"] == f"/api/research/{task_id}/run"
+            self.run(task_id, user_id)
+            return task_id
+
+        def run(self, task_id: int, user_id: int = 1) -> str:
+            """Execute the queued run the way the frontend does: POST run_url and read the SSE stream to the end."""
+            response = self.client.post(f"/api/research/{task_id}/run", headers=self.headers(user_id))
+            assert response.status_code == 200, response.text
+            assert response.headers["content-type"].startswith("text/event-stream")
+            assert "event: done" in response.text
+            return response.text
 
         def status(self, task_id: int, user_id: int = 1) -> dict:
             response = self.client.get(f"/api/research/{task_id}/status", headers=self.headers(user_id))
@@ -271,6 +283,8 @@ def test_retry_endpoint_reruns_only_the_failed_agent(env):
 
     response = env.client.post(f"/api/research/{task_id}/retry/news", headers=env.headers())
     assert response.status_code == 202 and response.json()["agent"] == "news"
+    assert env.status(task_id)["status"] == "queued"
+    env.run(task_id)
 
     status = env.status(task_id)
     assert agents.calls["news"] == before["news"] + 1

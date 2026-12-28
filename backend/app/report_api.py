@@ -1,8 +1,8 @@
 """Research report API (module 8): read, regenerate from saved agent results, export, and history. JWT-protected;
 every task and report must belong to the signed-in user."""
 
+import base64
 import logging
-from collections import OrderedDict
 from typing import Any, Literal
 from urllib.parse import quote
 
@@ -13,23 +13,30 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .agents.report import ReportInputs, ResearchReport, generate_report, required_ready, save_report
-from .agents.report.export import report_filename, to_markdown, to_pdf
 from .agents.supervisor.runners import OUTPUT_SCHEMAS
+from .config import settings as app_settings
+from .data_cache import TTL_SECONDS
+from .data_cache import drop as cache_drop
+from .data_cache import get as cache_get
+from .data_cache import put as cache_put
 from .db import get_db
 from .models import AgentResult, ResearchReportRecord, ResearchTask, ResearchWorkflow, User
 from .research_workflow_api import TERMINAL, _owned_task, workflow_hooks, workflow_user
+from .usage import enforce_daily_limit
 
 router = APIRouter(prefix="/api/research", tags=["research reports"])
 logger = logging.getLogger(__name__)
 
-EXPORT_CACHE_SIZE = 32
-_export_cache: "OrderedDict[tuple[int, str, str], tuple[bytes, str]]" = OrderedDict()  # (task, version, fmt)
 MEDIA_TYPES = {"pdf": "application/pdf", "md": "text/markdown; charset=utf-8"}
 
 
+def _export_prefix(task_id: int) -> str:
+    return f"export:{task_id}:"
+
+
 def invalidate_exports(task_id: int) -> None:
-    for key in [key for key in _export_cache if key[0] == task_id]:
-        _export_cache.pop(key, None)
+    """Exports live in the shared DB cache (any instance can serve them); dropped when the report changes."""
+    cache_drop(_export_prefix(task_id))
 
 
 def _stored(db: Session, task_id: int) -> ResearchReportRecord:
@@ -128,6 +135,8 @@ def regenerate_report(task_id: int, user: User = Depends(workflow_user), db: Ses
         market_data=getattr(results.get("fundamental"), "market_data", None),
         plan_notes=list(snapshot.get("plan_notes") or []),
     )
+    enforce_daily_limit(db, user.user_id, "regenerate", app_settings.regenerate_daily_limit, "report regenerations")
+    db.commit()
     report = generate_report(inputs, workflow_hooks.get("report_llm"))
     save_report(db, task.user_id, report)
     invalidate_exports(task_id)
@@ -153,13 +162,14 @@ def export_report(
     row = _stored(db, task_id)
     report = _validated(row)
     version = f"{report.generated_at.isoformat()}|{row.updated_at.isoformat() if row.updated_at else ''}"
-    key = (task_id, version, format)
-    cached = _export_cache.get(key)
+    key = f"{_export_prefix(task_id)}{format}:{version}"
+    cached = cache_get(key)
     if cached is not None:
-        _export_cache.move_to_end(key)
-        body, filename = cached
+        body, filename = base64.b64decode(cached["body"]), cached["filename"]
         cache_state = "hit"
     else:
+        from .agents.report.export import report_filename, to_markdown, to_pdf  # lazy: reportlab only for exports
+
         try:
             body = to_pdf(report) if format == "pdf" else to_markdown(report).encode("utf-8")
         except Exception as exc:  # noqa: BLE001 - reported as a clear 500, never a stack trace
@@ -167,10 +177,9 @@ def export_report(
             raise HTTPException(status_code=500, detail=f"Could not build the {format.upper()} file: "
                                                         f"{type(exc).__name__}") from exc
         filename = report_filename(report, format)
-        invalidate_exports(task_id)  # drop files built from an older version of this report
-        _export_cache[key] = (body, filename)
-        while len(_export_cache) > EXPORT_CACHE_SIZE:
-            _export_cache.popitem(last=False)
+        cache_drop(f"{_export_prefix(task_id)}{format}:")  # files built from an older version of this report
+        cache_put(key, "export", {"body": base64.b64encode(body).decode("ascii"), "filename": filename},
+                  TTL_SECONDS["export"])
         cache_state = "miss"
     disposition = f"attachment; filename=\"{filename}\"; filename*=UTF-8''{quote(filename)}"
     return Response(body, media_type=MEDIA_TYPES[format],

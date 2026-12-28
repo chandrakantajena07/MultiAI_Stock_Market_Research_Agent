@@ -10,6 +10,10 @@ class SupervisorSettings(BaseSettings):
     news_article_limit: int = 10
     sse_poll_seconds: float = 0.5
     sse_max_seconds: float = 900.0
+    # Serverless limits: one run must finish inside the function's maxDuration (300s on Vercel Hobby).
+    run_deadline_seconds: float = 270.0  # global deadline for a whole run, below maxDuration
+    report_reserve_seconds: float = 35.0  # time kept for risk, conflicts and the report once agents stop
+    stale_after_seconds: float = 360.0  # a running task with no progress for this long was cut off: marked partial
 
     model_config = SettingsConfigDict(env_prefix="SUPERVISOR_", env_file=".env", extra="ignore")
 

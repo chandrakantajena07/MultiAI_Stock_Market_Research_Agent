@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { request } from "./api.js";
+import { apiUrl, notifyAuthExpired, readEventStream, request } from "./api.js";
 
 const TERMINAL = new Set(["completed", "partial", "failed"]);
 const AGENT_CARDS = ["fundamental", "technical", "news", "risk"];
@@ -310,6 +310,7 @@ export function ResearchWorkflowPanel({ ticker, market, period, onViewResult, on
   const fetchedAt = useRef(Date.now());
   const lastIndex = useRef(-1);
   const finishedFor = useRef(null);
+  const pendingRun = useRef(null); // {taskId, url}: a queued run this tab must execute via POST run_url
   const onFinishedRef = useRef(onFinished);
   onFinishedRef.current = onFinished; // a ref, so a new callback each render does not restart the stream
 
@@ -337,17 +338,21 @@ export function ResearchWorkflowPanel({ ticker, market, period, onViewResult, on
 
   useEffect(() => { loadHistory(); }, [loadHistory]);
 
-  // Live tracking: SSE first, polling every 2s if SSE fails. Stops on unmount and when the task finishes.
+  // Live tracking. A queued run is executed by POST run_url, which streams its progress (SSE over fetch); a run
+  // already going is followed with EventSource. Either way, if the stream drops or times out we fall back to
+  // polling GET /status and /events?after=<last index> every 2s. Stops on unmount and when the task finishes.
   useEffect(() => {
     if (!taskId || !tracking) return undefined;
     let stopped = false;
     let source = null;
     let timer = null;
+    const controller = new AbortController();
 
     const finish = async () => {
       if (stopped) return;
       stopped = true;
       source?.close();
+      controller.abort();
       clearInterval(timer);
       setLive("");
       const status = await loadStatus(taskId).catch(() => null);
@@ -370,17 +375,49 @@ export function ResearchWorkflowPanel({ ticker, market, period, onViewResult, on
     };
 
     const startPolling = () => {
-      if (stopped) return;
+      if (stopped || timer) return;
       setLive("polling every 2s");
       poll();
       timer = setInterval(poll, 2000);
     };
 
-    if (typeof EventSource === "undefined") {
+    const runQueued = async (url) => {
+      setLive("live");
+      try {
+        const response = await fetch(apiUrl(`${url}?after=${lastIndex.current}`), {
+          method: "POST", credentials: "include", headers: { Accept: "text/event-stream" }, signal: controller.signal,
+        });
+        if (!response.ok || !response.body) {
+          if (response.status === 401) notifyAuthExpired(url);
+          const body = await response.json().catch(() => ({}));
+          throw new Error(typeof body.detail === "string" ? body.detail : `Could not start the run (HTTP ${response.status})`);
+        }
+        let done = false;
+        await readEventStream(response, (item) => {
+          if (item.event === "done") { done = true; return; }
+          if (item.event === "message" && item.data) {
+            appendEvents([JSON.parse(item.data)]);
+            loadStatus(taskId).catch(() => {});
+          }
+        }, controller.signal);
+        if (done) finish();
+        else startPolling(); // stream cut (time limit, network): the run state is in the database, keep polling
+      } catch (runError) {
+        if (stopped || runError.name === "AbortError") return;
+        setError(runError.message);
+        startPolling();
+      }
+    };
+
+    const pending = pendingRun.current;
+    if (pending && pending.taskId === taskId) {
+      pendingRun.current = null;
+      runQueued(pending.url);
+    } else if (typeof EventSource === "undefined") {
       startPolling();
     } else {
       setLive("live");
-      source = new EventSource(`/api/research/${taskId}/events?after=${lastIndex.current}`, { withCredentials: true });
+      source = new EventSource(apiUrl(`/api/research/${taskId}/events?after=${lastIndex.current}`), { withCredentials: true });
       source.onmessage = (message) => {
         appendEvents([JSON.parse(message.data)]);
         loadStatus(taskId).catch(() => {});
@@ -397,6 +434,7 @@ export function ResearchWorkflowPanel({ ticker, market, period, onViewResult, on
     return () => {
       stopped = true;
       source?.close();
+      controller.abort();
       clearInterval(timer);
     };
   }, [taskId, tracking, appendEvents, loadStatus, loadHistory]);
@@ -419,6 +457,7 @@ export function ResearchWorkflowPanel({ ticker, market, period, onViewResult, on
       const [status, page] = await Promise.all([loadStatus(id), request(`/api/research/${id}/events?after=-1`)]);
       appendEvents(page.events);
       finishedFor.current = TERMINAL.has(status.status) ? `${id}:none` : null;
+      if (status.status === "queued" && status.run_url) pendingRun.current = { taskId: id, url: status.run_url };
       if (!TERMINAL.has(status.status)) setTracking((value) => value + 1);
     } catch (openError) {
       setError(openError.message);
@@ -439,6 +478,7 @@ export function ResearchWorkflowPanel({ ticker, market, period, onViewResult, on
       setTask(null);
       setEvents([]);
       lastIndex.current = -1;
+      pendingRun.current = { taskId: started.task_id, url: started.run_url || `/api/research/${started.task_id}/run` };
       setTaskId(started.task_id);
       setLoading(true);
       await loadStatus(started.task_id).catch(() => null);
@@ -457,7 +497,8 @@ export function ResearchWorkflowPanel({ ticker, market, period, onViewResult, on
     setError("");
     setRetrying(agent);
     try {
-      await request(`/api/research/${taskId}/retry/${agent}`, { method: "POST" });
+      const queued = await request(`/api/research/${taskId}/retry/${agent}`, { method: "POST" });
+      pendingRun.current = { taskId, url: queued.run_url || `/api/research/${taskId}/run` };
       await loadStatus(taskId);
       setTracking((value) => value + 1);
     } catch (retryError) {
